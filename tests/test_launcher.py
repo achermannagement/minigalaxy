@@ -228,3 +228,30 @@ class LauncherCompatibilityTest(TestCase):
         ps_output = f"user {os.getpid() + 10} 1 0 12:00 ? 00:00:00 /game/TestGame\n".encode()
         with mock.patch.object(subprocess, "check_output", return_value=ps_output):
             self.assertEqual("", launcher.check_if_game_start_process_spawned_final_process("failed", game))
+
+
+class LaunchCommandConfigTest(TestCase):
+    def _configured_command(self, values):
+        game = MagicMock()
+        game.get_info.side_effect = lambda key, default="": values.get(key, default)
+        command = LaunchCommand("run", ["umu-run", "/games/game.exe"])
+        command.apply_game_launch_config(game)
+        return command.command
+
+    def test_env_assignment_in_command_becomes_env_prefix(self):
+        self.assertEqual(
+            ["env", "PROTON_USE_WINED3D=1", "umu-run", "/games/game.exe"],
+            self._configured_command({"command": "PROTON_USE_WINED3D=1"}),
+        )
+
+    def test_extra_arguments_stay_after_executable(self):
+        self.assertEqual(
+            ["umu-run", "/games/game.exe", "-windowed"],
+            self._configured_command({"command": "-windowed"}),
+        )
+
+    def test_mixed_env_assignment_and_argument(self):
+        self.assertEqual(
+            ["env", "A=1", "umu-run", "/games/game.exe", "--flag"],
+            self._configured_command({"command": "A=1 --flag"}),
+        )

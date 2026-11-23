@@ -5,6 +5,11 @@ from minigalaxy.game import Game
 from minigalaxy.game import InfoKey
 
 
+def _is_env_assignment(token: str) -> bool:
+    name, separator, _value = token.partition("=")
+    return bool(separator) and name.isidentifier()
+
+
 @dataclass
 class LaunchCommand:
     name: str
@@ -18,6 +23,9 @@ class LaunchCommand:
 
         var_list = shlex.split(game.get_info(InfoKey.VARIABLES))
         command_list = shlex.split(game.get_info(InfoKey.COMMAND))
+        assignments = [token for token in command_list if _is_env_assignment(token)]
+        command_list = [token for token in command_list if not _is_env_assignment(token)]
+        var_list.extend(assignments)
 
         if var_list:
             if var_list[0] not in ["env"]:
