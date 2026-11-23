@@ -70,7 +70,7 @@ Minigalaxy 2.0.0 needs a Linux distribution with Python 3.15 and the GTK 4 stack
 - PyGObject 3.58+ with the GTK 4 and libadwaita typelibs
 - WebKitGTK 6 (`gir1.2-webkit-6.0`) for the login window
 - requests 2.34+ and textual 7.x (installed with Minigalaxy)
-- UMU (`umu-runner`) for installing and launching Windows games
+- UMU (`umu-run`, from `umu-launcher`) for installing and launching Windows games
 - gettext when building from source
 
 ## Installation
@@ -78,6 +78,26 @@ Minigalaxy 2.0.0 needs a Linux distribution with Python 3.15 and the GTK 4 stack
 <a href="https://repology.org/project/minigalaxy/versions">
     <img src="https://repology.org/badge/vertical-allrepos/minigalaxy.svg" alt="Packaging status" align="right">
 </a>
+
+### UMU (required for Windows games)
+
+Minigalaxy installs and launches every game through `umu-run`. On Nobara, Arch and Nix it is available as a package (`umu-launcher`). Fedora does not currently package it, so build it as a user installation:
+
+<pre>
+sudo dnf install git make python3-pip
+git clone --recurse-submodules https://github.com/Open-Wine-Components/umu-launcher
+cd umu-launcher
+./configure.sh --user-install
+make
+make install
+</pre>
+
+This installs `umu-run` into `~/.local/bin`. Check that it works with:
+<pre>
+umu-run -h
+</pre>
+
+Select **GE-Proton** or **Wine-GE** as the compatibility runtime in Minigalaxy's preferences. UMU downloads the runtime and the Steam runtime container on first use into `~/.local/share/umu`; Steam does not need to be installed.
 
 <details><summary>Debian/Ubuntu</summary>
 
