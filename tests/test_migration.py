@@ -112,6 +112,32 @@ class TestMigration(TestCase):
         current.update(_snapshot(self.cache))
         self.assertEqual(source_snapshot, current)
 
+    def test_default_legacy_install_root_is_migrated(self):
+        self._create_legacy_data()
+        config = json.loads((self.legacy / "config.json").read_text(encoding="utf-8"))
+        del config["install_dir"]
+        (self.legacy / "config.json").write_text(json.dumps(config), encoding="utf-8")
+
+        with patch.dict(os.environ, {"HOME": str(self.root)}):
+            migration.migrate(self.legacy, self.target)
+
+        migrated = json.loads(self._target_files()["config"].read_text(encoding="utf-8"))
+        self.assertEqual(str(self.root / "GOG Games"), migrated["install_dir"])
+
+    def test_repair_restores_install_dir_after_previous_migration(self):
+        self._create_legacy_data()
+        migration.migrate(self.legacy, self.target)
+        config_file = self._target_files()["config"]
+        config = json.loads(config_file.read_text(encoding="utf-8"))
+        del config["install_dir"]
+        config_file.write_text(json.dumps(config), encoding="utf-8")
+
+        report = migration.migrate(self.legacy, self.target)
+
+        migrated = json.loads(config_file.read_text(encoding="utf-8"))
+        self.assertEqual(str(self.installs), migrated["install_dir"])
+        self.assertTrue(any("install_dir repair" in item for item in report.copied))
+
     def test_second_run_is_idempotent(self):
         self._create_legacy_data()
         migration.migrate(self.legacy, self.target)

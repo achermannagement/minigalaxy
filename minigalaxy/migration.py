@@ -201,8 +201,11 @@ def _copy_tree(source: Path, target: Path, label: str, report: MigrationReport, 
     report.copied.append(f"{label}: {source} -> {target}")
 
 
-def _migrate_config(values: dict, target: _TargetPaths, report: MigrationReport, dry_run: bool) -> None:
+def _migrate_config(values: dict, target: _TargetPaths, install_root: Path,
+                    report: MigrationReport, dry_run: bool) -> None:
     applicable = {key: value for key, value in values.items() if not _is_dropped(key)}
+    if not applicable.get("install_dir"):
+        applicable["install_dir"] = str(install_root)
     existing = _read_json(target.config_file, None)
     new_values = {key: value for key, value in applicable.items() if key not in existing}
     if not dry_run:
@@ -244,6 +247,23 @@ def _migrate_game_state(source_dir: Path, target: _TargetPaths, install_root: Pa
         report.copied.append(f"game state {source.name} -> {target_file}{suffix}")
 
 
+def _repair_install_dir(target: _TargetPaths, legacy_config_root: Path,
+                        report: MigrationReport, dry_run: bool) -> None:
+    """Restore a legacy install root when an earlier migration left it defaulted."""
+    existing = _read_json(target.config_file, None)
+    if existing.get("install_dir"):
+        return
+    legacy_config = _read_json(legacy_config_root / "config.json", report)
+    install_root = _legacy_install_dir(legacy_config)
+    if not install_root.is_dir():
+        return
+    if not dry_run:
+        config = Config(str(target.config_file))
+        config.install_dir = str(install_root)
+        config.save()
+    report.copied.append(f"install_dir repair: {install_root} -> {target.config_file}")
+
+
 def _prepare_target(target: _TargetPaths) -> None:
     for directory in (target.config_file.parent, target.game_state_dir, target.cache_dir, target.state_dir):
         directory.mkdir(parents=True, exist_ok=True)
@@ -267,6 +287,7 @@ def migrate(legacy_root: Path | None = None, target_root: Path | None = None,
     target = _TargetPaths.from_root(target_root)
     if target.marker.is_file():
         report.warnings.append(f"Already migrated (marker {target.marker}); nothing to do.")
+        _repair_install_dir(target, legacy_config_root, report, dry_run)
         return report
 
     cache_root = _legacy_cache_root(legacy_config_root, report)
@@ -275,7 +296,7 @@ def migrate(legacy_root: Path | None = None, target_root: Path | None = None,
 
     if not dry_run:
         _prepare_target(target)
-    _migrate_config(legacy_config, target, report, dry_run)
+    _migrate_config(legacy_config, target, install_root, report, dry_run)
     _migrate_game_state(legacy_config_root / "games", target, install_root, legacy_config, report, dry_run)
     _copy_file(cache_root / "categories.json", target.categories_file, "categories", report, dry_run)
     for name in ARTWORK_DIRS:

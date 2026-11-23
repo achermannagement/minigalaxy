@@ -44,6 +44,25 @@ def cache_root() -> Path:
     return _xdg_path("cache_dir", "CACHE_DIR")
 
 
+def _complete_kept_inventory(keep_dir: Path):
+    if not keep_dir.is_dir():
+        return None
+    for candidate in sorted(keep_dir.glob("**/*"), key=lambda path: path.stat().st_mtime):
+        if not candidate.is_file():
+            continue
+        if not os.access(candidate, os.X_OK) and candidate.suffix not in (".exe", ".sh"):
+            continue
+        try:
+            inventory = InstallerInventory.from_file_system(str(candidate))
+            if str(getattr(inventory, "target_platform", "")).lower() == "linux":
+                continue
+        except Exception:
+            continue
+        if inventory.is_complete():
+            return inventory
+    return None
+
+
 def filename_from_url(url: str) -> str:
     path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
     return path.rsplit("/", 1)[-1]
@@ -328,21 +347,26 @@ class GameService:
         return True
 
     def _find_kept_inventory(self, game: Game):
-        keep_dir = Path(self.config.install_dir) / "installer" / game.get_install_directory_name()
-        if not keep_dir.is_dir():
-            return None
-        for candidate in sorted(keep_dir.glob("**/*"), key=lambda p: p.stat().st_mtime):
-            if not candidate.is_file():
-                continue
-            if not os.access(candidate, os.X_OK) and candidate.suffix not in (".exe", ".sh"):
-                continue
-            try:
-                inventory = InstallerInventory.from_file_system(str(candidate))
-            except Exception:
-                continue
-            if inventory.is_complete():
-                return inventory
+        roots = (Path(self.config.install_dir) / "installer", download_root())
+        names = dict.fromkeys((game.get_install_directory_name(), game.name))
+        for root in roots:
+            for name in names:
+                inventory = _complete_kept_inventory(root / name)
+                if inventory is not None:
+                    return inventory
         return None
+
+    def mark_kept_installers(self) -> None:
+        """Expose already downloaded Windows installers as installable games."""
+        for game in self.store.games():
+            state = self._state(game.id)
+            if state is None or game.is_installed():
+                continue
+            if state.state not in (State.DOWNLOADABLE, State.INSTALLABLE):
+                continue
+            if self._find_kept_inventory(game) is not None:
+                self.transition(game.id, State.INSTALLABLE)
+                self.set_installable(game.id, True)
 
     def _install_result(self, game_id: int, result, *, update: bool = False) -> None:
         game = self._require_game(game_id)

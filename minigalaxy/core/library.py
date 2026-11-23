@@ -151,6 +151,7 @@ class LibraryService:
                 LibraryUpdated(tuple(game_key(game) for game in games), offline=self.offline)
             )
             if self.game_service is not None:
+                self.game_service.mark_kept_installers()
                 self.game_service.check_all_updates()
                 self.game_service.resume_expected_downloads()
             return self.store.snapshot().games

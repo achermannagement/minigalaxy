@@ -219,6 +219,13 @@ class TestApplicationCommands(unittest.TestCase):
         self.bus.wait_for_idle()
         self.assertEqual(1, len(login_required))
 
+    def test_kept_installers_mark_games_installable(self):
+        with patch.object(self.app.games, "_find_kept_inventory", return_value=object()):
+            self.app.library.refresh()
+        view = next(view for view in self.app.snapshot().games if view.game_id == 1)
+        self.assertEqual(State.INSTALLABLE, view.state)
+        self.assertTrue(view.installable)
+
     def test_shutdown_uses_live_install_queue(self):
         from minigalaxy.installer import core as installer_core
 
