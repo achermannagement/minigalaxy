@@ -103,7 +103,7 @@ class GtkFrontend:
     def _send_notification(self, message: str) -> None:
         notification = Gio.Notification.new(_("Minigalaxy"))
         notification.set_body(message)
-        if self.app.is_registered():
+        if self.app.get_is_registered():
             self.app.send_notification(None, notification)
         elif self.window is not None:
             self.window.show_toast(message)

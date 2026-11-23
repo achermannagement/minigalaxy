@@ -56,6 +56,28 @@ class FrontendTestCase(TestCase):
         _application, frontend_obj = self.make_frontend()
         self.assertIsInstance(frontend_obj, Frontend)
 
+    def test_notification_uses_gio_application_api(self):
+        _application, frontend_obj = self.make_frontend()
+
+        class RegisteredApp:
+            def __init__(self):
+                self.notifications = []
+
+            def get_is_registered(self):
+                return True
+
+            def send_notification(self, identifier, notification):
+                self.notifications.append((identifier, notification))
+
+            def quit(self):
+                pass
+
+        registered_app = RegisteredApp()
+        frontend_obj.app = registered_app
+        frontend_obj.show_notification("Migration finished")
+        self.assertEqual(1, len(registered_app.notifications))
+        self.assertIsNone(registered_app.notifications[0][0])
+
     def test_library_event_renders_snapshot(self):
         application, frontend_obj = self.make_frontend()
         frontend_obj.window = MagicMock()
