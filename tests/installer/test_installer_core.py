@@ -108,7 +108,9 @@ class InstallCoreCompatibilityTest(TestCase):
 
         service.initialize_prefix(context)
 
-        link = self.prefix_root / "123" / "dosdevices" / "c:" / "game"
+        prefix = self.prefix_root / "123"
+        self.assertTrue((prefix / "dosdevices" / "c:").is_symlink())
+        link = prefix / "drive_c" / "game"
         self.assertEqual(self.game_dir.resolve(), link.resolve())
         self.assertEqual(2, service.runner.run.call_count)
         self.assertEqual("wineboot.exe", service.runner.run.call_args_list[0].args[0].command[1])

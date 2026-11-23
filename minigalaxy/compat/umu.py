@@ -13,6 +13,21 @@ def prefix_path(context: CompatContext) -> Path:
     return Path(xdg.prefixes_dir()) / str(context.game_id)
 
 
+def _relocate_fake_c_drive(c_drive: Path, drive_c: Path) -> None:
+    """Move data from a bogus real dosdevices/c: directory into drive_c."""
+    for entry in list(c_drive.iterdir()):
+        target = drive_c / entry.name
+        if entry.is_symlink():
+            entry.unlink()
+        elif entry.is_dir():
+            shutil.copytree(entry, target, dirs_exist_ok=True)
+            shutil.rmtree(entry)
+        else:
+            shutil.copy2(entry, target)
+            entry.unlink()
+    c_drive.rmdir()
+
+
 class UmuRunner:
     def __init__(self, binary: str = DEFAULT_UMU_BINARY):
         self.binary = binary or DEFAULT_UMU_BINARY
@@ -29,15 +44,25 @@ class UmuRunner:
         if not install_dir.is_dir():
             install_dir.mkdir(parents=True, exist_ok=True)
 
-        link_parent = prefix / "dosdevices" / "c:"
-        link_parent.mkdir(parents=True, exist_ok=True)
-        game_link = link_parent / "game"
+        dosdevices = prefix / "dosdevices"
+        drive_c = prefix / "drive_c"
+        dosdevices.mkdir(parents=True, exist_ok=True)
+        drive_c.mkdir(parents=True, exist_ok=True)
+
+        c_drive = dosdevices / "c:"
+        if not c_drive.is_symlink() and c_drive.is_dir():
+            logging.warning("Repairing %s: moving its contents to %s", c_drive, drive_c)
+            _relocate_fake_c_drive(c_drive, drive_c)
+        if not c_drive.exists():
+            c_drive.symlink_to("../drive_c", target_is_directory=True)
+
+        game_link = drive_c / "game"
         if game_link.is_symlink() or game_link.is_file():
             game_link.unlink()
         elif game_link.exists():
             raise CompatError(f"Cannot recreate prefix link; {game_link} is a directory.")
 
-        relative_target = os.path.relpath(install_dir, link_parent)
+        relative_target = os.path.relpath(install_dir, drive_c)
         game_link.symlink_to(relative_target, target_is_directory=True)
         return prefix
 

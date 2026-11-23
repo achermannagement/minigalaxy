@@ -99,15 +99,30 @@ class LauncherCompatibilityTest(TestCase):
         self.assertEqual("config-id", config_command.env["GAMEID"])
 
     def test_prefix_link_is_recreated_before_command(self):
-        prefix = self.prefix_root / "123" / "dosdevices" / "c:"
-        link = prefix / "game"
-        link.parent.mkdir(parents=True)
+        prefix = self.prefix_root / "123"
+        c_drive = prefix / "dosdevices" / "c:"
+        c_drive.mkdir(parents=True)
+        link = c_drive / "game"
         link.symlink_to("/old/install/dir", target_is_directory=True)
 
         self._service().build(self._game(), "Game.exe")
 
-        self.assertTrue(link.is_symlink())
-        self.assertEqual(self.game_dir.resolve(), link.resolve())
+        self.assertTrue(c_drive.is_symlink())
+        self.assertEqual((prefix / "drive_c").resolve(), c_drive.resolve())
+        game_link = prefix / "drive_c" / "game"
+        self.assertTrue(game_link.is_symlink())
+        self.assertEqual(self.game_dir.resolve(), game_link.resolve())
+
+    def test_prefix_with_real_c_drive_is_repaired(self):
+        prefix = self.prefix_root / "123"
+        c_drive = prefix / "dosdevices" / "c:"
+        (c_drive / "users" / "player").mkdir(parents=True)
+        (c_drive / "users" / "player" / "data.txt").write_text("keep", encoding="utf-8")
+
+        self._service().build(self._game(), "Game.exe")
+
+        self.assertTrue(c_drive.is_symlink())
+        self.assertEqual("keep", (prefix / "drive_c" / "users" / "player" / "data.txt").read_text())
 
     def test_runtime_catalog_is_data_driven(self):
         from minigalaxy.compat import available_runtimes
