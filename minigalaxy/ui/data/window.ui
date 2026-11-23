@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface domain="minigalaxy">
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="libadwaita" version="1.0"/>
+  <object class="GtkBox" id="root">
+    <property name="orientation">vertical</property>
+    <child>
+      <object class="AdwToastOverlay" id="toast_overlay">
+        <child>
+          <object class="AdwToolbarView" id="toolbar_view">
+            <property name="top-bar-style">raised</property>
+            <child type="top">
+              <object class="AdwHeaderBar" id="header_bar">
+                <property name="title-widget">
+                  <object class="AdwWindowTitle" id="window_title">
+                    <property name="title" translatable="yes">Minigalaxy</property>
+                    <property name="subtitle" translatable="yes">Your GOG library</property>
+                  </object>
+                </property>
+                <child type="start">
+                  <object class="GtkButton" id="refresh_button">
+                    <property name="icon-name">view-refresh-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Refresh library</property>
+                  </object>
+                </child>
+                <child type="start">
+                  <object class="GtkToggleButton" id="installed_toggle">
+                    <property name="icon-name">computer-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Show installed games only</property>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkSearchEntry" id="search_entry">
+                    <property name="placeholder-text" translatable="yes">Search games</property>
+                    <property name="width-request">200</property>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkButton" id="login_button">
+                    <property name="label" translatable="yes">Log in</property>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkButton" id="preferences_button">
+                    <property name="icon-name">preferences-system-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">Preferences</property>
+                  </object>
+                </child>
+                <child type="end">
+                  <object class="GtkButton" id="about_button">
+                    <property name="icon-name">help-about-symbolic</property>
+                    <property name="tooltip-text" translatable="yes">About</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="AdwViewStack" id="view_stack">
+                <child>
+                  <object class="AdwViewStackPage" id="library_page">
+                    <property name="name">library</property>
+                    <property name="title" translatable="yes">Library</property>
+                    <property name="icon-name">view-grid-symbolic</property>
+                    <property name="child">
+                      <object class="GtkScrolledWindow" id="library_scroller">
+                        <property name="hscrollbar-policy">never</property>
+                        <property name="vexpand">True</property>
+                        <child>
+                          <object class="GtkFlowBox" id="library_grid">
+                            <property name="valign">start</property>
+                            <property name="homogeneous">True</property>
+                            <property name="column-spacing">12</property>
+                            <property name="row-spacing">12</property>
+                            <property name="margin-start">12</property>
+                            <property name="margin-end">12</property>
+                            <property name="margin-top">12</property>
+                            <property name="margin-bottom">12</property>
+                            <property name="selection-mode">none</property>
+                          </object>
+                        </child>
+                      </object>
+                    </property>
+                  </object>
+                </child>
+                <child>
+                  <object class="AdwViewStackPage" id="downloads_page">
+                    <property name="name">downloads</property>
+                    <property name="title" translatable="yes">Downloads</property>
+                    <property name="icon-name">folder-download-symbolic</property>
+                    <property name="child">
+                      <object class="GtkScrolledWindow" id="downloads_scroller">
+                        <property name="hscrollbar-policy">never</property>
+                        <property name="vexpand">True</property>
+                        <child>
+                          <object class="GtkBox" id="download_list">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">6</property>
+                            <property name="margin-start">12</property>
+                            <property name="margin-end">12</property>
+                            <property name="margin-top">12</property>
+                            <property name="margin-bottom">12</property>
+                          </object>
+                        </child>
+                      </object>
+                    </property>
+                  </object>
+                </child>
+                <child>
+                  <object class="AdwViewStackPage" id="status_page_item">
+                    <property name="name">status</property>
+                    <property name="title" translatable="yes">Status</property>
+                    <property name="child">
+                      <object class="AdwStatusPage" id="status_page">
+                        <property name="icon-name">preferences-system-symbolic</property>
+                        <property name="title" translatable="yes">Loading library</property>
+                        <property name="description" translatable="yes">Fetching your games…</property>
+                      </object>
+                    </property>
+                  </object>
+                </child>
+              </object>
+            </child>
+          </object>
+        </child>
+      </object>
+    </child>
+  </object>
+</interface>

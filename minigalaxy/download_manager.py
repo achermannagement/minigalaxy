@@ -51,7 +51,7 @@ class QueuedDownloadItem:
         Only compare QueuedDownloadItems on their priority level and
         time added to the queue.
         Later versions might use other factors (size, download type, etc.)
-        For example, UX needs might want to prioritize items and other UI assets.
+        For example, frontends might want to prioritize items and other small assets.
         """
         if self.priority != other.priority:
             return self.priority < other.priority
@@ -107,15 +107,15 @@ class DownloadManager:
         self.session = session
         self.config = config
 
-        # A queue for UI elements
-        self.__ui_queue = queue.PriorityQueue()
+        # A queue for small frontend assets (thumbnails, icons)
+        self.__asset_queue = queue.PriorityQueue()
 
         # A queue for games and other long-running downloads
         self.__game_queue = queue.PriorityQueue()
 
         # The queues and associated limits
         self.queues = {
-            self.__ui_queue: UI_DOWNLOAD_THREADS,
+            self.__asset_queue: UI_DOWNLOAD_THREADS,
             self.__game_queue: config.max_parallel_game_downloads
         }
 
@@ -246,8 +246,8 @@ class DownloadManager:
             # Add game types downloads to the game queue
             self.__game_queue.put(QueuedDownloadItem(download, 1))
         else:
-            # Add other items to the UI queue
-            self.__ui_queue.put(QueuedDownloadItem(download, 0))
+            # Add other items to the asset queue
+            self.__asset_queue.put(QueuedDownloadItem(download, 0))
 
     def adjust_game_workers(self, new_amount, stop_active=False):
         """
@@ -293,7 +293,7 @@ class DownloadManager:
         Args:
             The Download to download
         """
-        self.__ui_queue.put(QueuedDownloadItem(download, 0))
+        self.__asset_queue.put(QueuedDownloadItem(download, 0))
 
     def cancel_download(self, downloads, cancel_state=DownloadState.CANCELED):
         """

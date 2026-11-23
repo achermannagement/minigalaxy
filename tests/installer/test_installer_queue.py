@@ -140,7 +140,8 @@ class TestInstallQueue(TestCase):
     def test_InstallTask_init_requires_Game(self):
         '''[scenario: InstallTask__init__ must have received a Game instance as part of *args or **kwargs]'''
 
-        def callback(): pass
+        def callback():
+            pass
 
         game = Game("Absolute Drift", install_dir="/home/makson/GOG Games/Absolute Drift", platform=Platform.WINDOWS)
         inventory = InstallerInventory("/not/a/real/installer.exe")

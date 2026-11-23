@@ -1,6 +1,6 @@
 #! /bin/bash
 
-# This file is a slight modification of python.AppImage/usr/bin/python3.12
+# This file is a slight modification of python.AppImage/usr/bin/python3.15
 # 1. Fixed an issue related to how 'self' is calculated (make it not care about whether its a link)
 # 2. Added LD_LIBRARY_PATH
 
@@ -26,5 +26,5 @@ export SSL_CERT_FILE="${APPDIR}/opt/_internal/certs.pem"
 # Call Python
 
 export LD_LIBRARY_PATH=${APPDIR}/usr/lib:${LD_LIBRARY_PATH}
-"$APPDIR/opt/python3.12/bin/python3.12" -I -m minigalaxy "$@"
+"$APPDIR/opt/python3.15/bin/python3.15" -I -m minigalaxy "$@"
 

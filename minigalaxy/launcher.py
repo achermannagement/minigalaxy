@@ -1,63 +1,38 @@
+import json
 import logging
 import os
-import subprocess
-import shutil
 import re
-import json
 import shlex
+import subprocess
 import threading
-from typing import List
 
 from minigalaxy import Platform
+from minigalaxy.compat import CompatError, CompatibilityService, UmuCommand
 from minigalaxy.constants import BINARY_NAMES_TO_IGNORE
 from minigalaxy.game import InfoKey
 from minigalaxy.launch_command import LaunchCommand
 from minigalaxy.translation import _
 
 
-def get_wine_path(game):
-    binary_name = "wine"
-    custom_wine_path = game.get_info(InfoKey.CUSTOM_WINE)
-    if custom_wine_path and custom_wine_path != shutil.which(binary_name):
-        binary_name = custom_wine_path
-    return binary_name
-
-
-# should go into a separate file or into installer, but not possible ATM because
-# it's a circular import otherwise
-def wine_restore_game_link(game):
-    game_dir = os.path.join(game.install_dir, 'prefix', 'dosdevices', 'c:', 'game')
-    if not os.path.exists(game_dir):
-        # 'game' directory itself does not count
-        canonical_prefix = os.path.realpath(os.path.join(game_dir, '..'))
-        relative = os.path.relpath(game.install_dir, canonical_prefix)
-        os.symlink(relative, game_dir)
-
-
-def config_game(game):
-    prefix = os.path.join(game.install_dir, "prefix")
-    subprocess.Popen(['env', f'WINEPREFIX={prefix}', get_wine_path(game), 'winecfg'])
-
-
-def regedit_game(game):
-    prefix = os.path.join(game.install_dir, "prefix")
-    subprocess.Popen(['env', f'WINEPREFIX={prefix}', get_wine_path(game), 'regedit'])
-
-
-def winetricks_game(game):
-    prefix = os.path.join(game.install_dir, "prefix")
-    subprocess.Popen(['env', f'WINEPREFIX={prefix}', f'WINE={get_wine_path(game)}', 'winetricks'])
+def get_compat_service() -> CompatibilityService:
+    return CompatibilityService()
 
 
 def start_game(game, execute_command: LaunchCommand) -> str:
     error_message = ""
     process = None
+    service = get_compat_service()
     if not execute_command:
         error_message = "Cannot launch game, because no command to execute was specified"
     if not error_message:
+        try:
+            service.require_supported(game)
+        except CompatError as error:
+            error_message = str(error)
+    if not error_message:
         error_message = set_fps_display(game)
     if not error_message:
-        error_message, process = run_game_subprocess(game=game, launch_command=execute_command)
+        error_message, process = run_game_subprocess(game, execute_command, service)
     if not error_message:
         error_message = check_if_game_started_correctly(process, game)
     if not error_message:
@@ -69,28 +44,17 @@ def start_game(game, execute_command: LaunchCommand) -> str:
 
 
 def get_execute_commands(game) -> list[LaunchCommand]:
-    files = os.listdir(game.install_dir)
-    launcher_type = determine_launcher_type(files)
-    if launcher_type in ["start_script", "wine"]:
-        launch_commands = get_start_script_launch_commands(game)
-    elif launcher_type == Platform.WINDOWS:
-        launch_commands = get_windows_launch_commands(game, files)
-    elif launcher_type == "dosbox":
-        launch_commands = get_dosbox_launch_commands(game, files)
-    elif launcher_type == "scummvm":
-        launch_commands = get_scummvm_launch_commands(game, files)
-    elif launcher_type == "final_resort":
-        launch_commands = get_final_resort_launch_commands(game, files)
-    else:
-        # If no executable was found at all, raise an error
-        raise FileNotFoundError()
+    service = get_compat_service()
+    service.require_supported(game)
 
-    # Add additions to the launch command from the game config
+    files = os.listdir(game.install_dir)
+    determine_launcher_type(files)
+    launch_commands = get_windows_launch_commands(game, files, service)
+
     for launch_command in launch_commands:
         launch_command.apply_game_launch_config(game=game)
 
     logging.info("Launch commands for %s:", game.name)
-    logging.info(f"{launch_commands}")
     for launch_command in launch_commands:
         logging.info("Launch commands for %s: %s", game.name, launch_command.name)
 
@@ -98,177 +62,99 @@ def get_execute_commands(game) -> list[LaunchCommand]:
 
 
 def determine_launcher_type(files):
-    launcher_type = "unknown"
     if "unins000.exe" in files:
-        launcher_type = Platform.WINDOWS
-    elif "dosbox" in files and shutil.which("dosbox"):
-        launcher_type = "dosbox"
-    elif "scummvm" in files and shutil.which("scummvm"):
-        launcher_type = "scummvm"
-    elif "start.sh" in files:
-        launcher_type = "start_script"
-    elif "prefix" in files and shutil.which("wine"):
-        launcher_type = "wine"
-    elif "game" in files:
-        launcher_type = "final_resort"
-    return launcher_type
+        return Platform.WINDOWS
+    if any(re.match(r"^goggame-\d+\.info$", file) for file in files):
+        return Platform.WINDOWS
+    if any(file.lower().endswith((".exe", ".lnk")) for file in files):
+        return Platform.WINDOWS
+    raise FileNotFoundError("No Windows executable was found in the game directory.")
 
 
-def get_windows_exe_cmd_from_goggame_info(game, file: str) -> List[str]:
-    exe_cmd = []
-    os.chdir(game.install_dir)
-    with open(file, 'r') as info_file:
-        info = json.loads(info_file.read())
-        # if we have the workingDir property, start the executable at that directory
-        for task in info.get("playTasks", []):
-            if not task.get('isPrimary', False):
-                continue
+def get_windows_exe_cmd_from_goggame_info(game, file: str, service: CompatibilityService = None):
+    service = service or get_compat_service()
+    with open(file, 'r', encoding="utf-8") as info_file:
+        info = json.load(info_file)
 
-            if "path" in task:
-                working_dir = task.get("workingDir", ".")
-                path = task["path"]
-                exe_cmd = [get_wine_path(game), "start", "/b", "/wait",
-                           "/d", f'c:\\game\\{working_dir}',
-                           f'c:\\game\\{path}']
-                if "arguments" in task:
-                    exe_cmd += shlex.split(task["arguments"])
-                break
+    for task in info.get("playTasks", []):
+        if not task.get('isPrimary', False) or "path" not in task:
+            continue
+        path = task["path"].replace("\\", os.sep)
+        executable = os.path.join(game.install_dir, path)
+        arguments = shlex.split(task.get("arguments", ""))
+        logging.debug("%s contains execute command [%s]", file, ' '.join([executable, *arguments]))
+        return service.build(game, executable, arguments)
 
-    logging.debug("%s contains execute command [%s]", file, ' '.join(exe_cmd))
-    return exe_cmd
+    return None
 
 
-def get_windows_launch_commands(game, files) -> list[LaunchCommand]:
-    '''Find game executable file'''
-
+def get_windows_launch_commands(game, files, service: CompatibilityService = None) -> list[LaunchCommand]:
+    service = service or get_compat_service()
     launch_commands = []
-    prefix = os.path.join(game.install_dir, "prefix")
+    umu_command = None
 
-    # Get the execute command from the goggame info file
     goggame_file = os.path.join(game.install_dir, f'goggame-{game.id}.info')
     if os.path.exists(goggame_file):
-        launch_commands.append(
-            LaunchCommand(command=get_windows_exe_cmd_from_goggame_info(game, goggame_file), name="goginfo")
-        )
-
-    if not launch_commands and (launch_file_list := [file for file in files if re.match(r"^Launch .*\.lnk$", file)]):
-        # Set Launch Game.lnk as executable
-        launch_commands.append(LaunchCommand(
-            command=[get_wine_path(game), os.path.join(game.install_dir, launch_file_list[0])],
-            name=launch_file_list[0]
-        ))
-        logging.debug("using link file [%s] as execute command", launch_file_list[0])
+        umu_command = get_windows_exe_cmd_from_goggame_info(game, goggame_file, service)
+    if umu_command:
+        launch_commands.append(_launch_command(umu_command, "goginfo"))
 
     if not launch_commands:
-        # Find the executable files that are not blacklisted
+        launch_files = [file for file in files if re.match(r"^Launch .*\.lnk$", file)]
+        if launch_files:
+            executable = os.path.join(game.install_dir, launch_files[0])
+            launch_commands.append(_launch_command(service.build(game, executable), launch_files[0]))
+            logging.debug("using link file [%s] as execute command", launch_files[0])
+
+    if not launch_commands:
         for file in files:
             if os.path.splitext(file.upper())[-1] not in [".EXE", ".LNK"]:
                 continue
             if file in BINARY_NAMES_TO_IGNORE:
                 continue
-            launch_commands.append(
-                LaunchCommand(
-                    command=[
-                        get_wine_path(game), os.path.join(game.install_dir, file)
-                    ],
-                    name=file
-                )
-            )
-
-    # Add the wine prefix to every found command
-    for launch_command in launch_commands:
-        launch_command.command = ['env', f'WINEPREFIX={prefix}'] + launch_command.command
-
-    # Backwards compatibility with windows games installed before installer fixes.
-    # Will not fix games requiring registry keys, since the paths will already
-    # be borked through the old installer.
-    wine_restore_game_link(game)
+            executable = os.path.join(game.install_dir, file)
+            launch_commands.append(_launch_command(service.build(game, executable), file))
 
     return launch_commands
 
 
-def get_dosbox_launch_commands(game, files) -> list[LaunchCommand]:
-    dosbox_config = ""
-    dosbox_config_single = ""
-    for file in files:
-        if re.match(r'^dosbox_?([a-z]|[A-Z]|\d)+\.conf$', file):
-            dosbox_config = file
-        if re.match(r'^dosbox_?([a-z]|[A-Z]|\d)+_single\.conf$', file):
-            dosbox_config_single = file
-    logging.info("Using system's dosbox to launch %s", game.name)
-    return [
-        LaunchCommand(
-            command=["dosbox", "-conf", dosbox_config, "-conf", dosbox_config_single, "-no-console", "-c", "exit"],
-            name="dosbox"
-        )
-    ]
+def config_game(game):
+    return get_compat_service().popen(game, "winecfg.exe")
 
 
-def get_scummvm_launch_commands(game, files):
-    scummvm_config = ""
-    for file in files:
-        if re.match(r'^.*\.ini$', file):
-            scummvm_config = file
-            break
-    logging.info("Using system's scrummvm to launch %s", game.name)
-    return [
-        LaunchCommand(
-            command=["scummvm", "-c", scummvm_config],
-            name="scummvm"
-        )
-    ]
+def regedit_game(game):
+    return get_compat_service().popen(game, "regedit.exe")
 
 
-def get_start_script_launch_commands(game):
-    return [
-        LaunchCommand(
-            command=[os.path.join(game.install_dir, "start.sh")],
-            name="start.sh"
-        )
-    ]
-
-
-def get_final_resort_launch_commands(game, files):
-    # This is the final resort, applies to FTL
-    launch_commands = []
-    game_dir = "game"
-    game_files = os.listdir(os.path.join(game.install_dir, game_dir)) if game_dir in files else []
-    for file in game_files:
-        if re.match(r'^goggame-[0-9]*\.info$', file):
-            os.chdir(os.path.join(game.install_dir, game_dir))
-            with open(file, 'r') as info_file:
-                info = json.loads(info_file.read())
-                launch_commands.append(LaunchCommand(
-                    command=["./{}".format(info["playTasks"][0]["path"])],
-                    name=info["playTasks"][0]["name"]
-                ))
-    return launch_commands
+def winetricks_game(game):
+    raise CompatError(
+        "winetricks is not supported by the UMU compatibility service. "
+        "Use the registry tool or configure the prefix manually."
+    )
 
 
 def set_fps_display(game):
-    error_message = ""
     # Enable FPS Counter for Nvidia or AMD (Mesa) users
     if game.get_info(InfoKey.SHOW_FPS):
-        os.environ["__GL_SHOW_GRAPHICS_OSD"] = "1"  # For Nvidia users + OpenGL/Vulkan games
-        os.environ["GALLIUM_HUD"] = "simple,fps"  # For AMDGPU users + OpenGL games
-        os.environ["VK_INSTANCE_LAYERS"] = "VK_LAYER_MESA_overlay"  # For AMDGPU users + Vulkan games
+        os.environ["__GL_SHOW_GRAPHICS_OSD"] = "1"
+        os.environ["GALLIUM_HUD"] = "simple,fps"
+        os.environ["VK_INSTANCE_LAYERS"] = "VK_LAYER_MESA_overlay"
     else:
         os.environ["__GL_SHOW_GRAPHICS_OSD"] = "0"
         os.environ["GALLIUM_HUD"] = ""
         os.environ["VK_INSTANCE_LAYERS"] = ""
-    return error_message
+    return ""
 
 
-def run_game_subprocess(game, launch_command: LaunchCommand) -> tuple[str, subprocess.Popen]:
+def run_game_subprocess(game, launch_command: LaunchCommand, service: CompatibilityService = None):
+    service = service or get_compat_service()
+    command = UmuCommand(launch_command.command, getattr(launch_command, "env", {}))
     try:
-        process = subprocess.Popen(
-            launch_command.command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            bufsize=0,
-            cwd=game.install_dir
-        )
+        process = service.runner.popen(command, cwd=game.install_dir)
         error_message = ""
+    except CompatError as error:
+        process = None
+        error_message = str(error)
     except FileNotFoundError:
         process = None
         error_message = _("No executable {} was found in {}").format(launch_command.name, game.install_dir)
@@ -278,7 +164,6 @@ def run_game_subprocess(game, launch_command: LaunchCommand) -> tuple[str, subpr
 
 def check_if_game_started_correctly(process, game):
     error_message = ""
-    # Check if the application has started and see if it is still runnning after a short timeout
     try:
         process.wait(timeout=float(3))
         error_message = "Game start process has finished prematurely"
@@ -288,7 +173,6 @@ def check_if_game_started_correctly(process, game):
     if error_message in ["Game start process has finished prematurely"]:
         error_message = check_if_game_start_process_spawned_final_process(error_message, game)
 
-    # Set the error message to what's been received in stdout if not yet set
     if error_message:
         stdout, _ = process.communicate()
         error_message = stdout.decode("utf-8")
@@ -311,12 +195,17 @@ def check_if_game_start_process_spawned_final_process(error_message, game):
 
 
 def send_game_output_to_stdout(process):
-
     def _internal_call(process):
         for line in iter(process.stdout.readline, b''):
-            print(line.decode('utf-8'), end='')  # TODO Is this intentionally a print statement?
+            print(line.decode('utf-8'), end='')
         process.stdout.close()
         process.wait()
 
-    t = threading.Thread(target=_internal_call, args=(process,))
-    t.start()
+    thread = threading.Thread(target=_internal_call, args=(process,))
+    thread.start()
+
+
+def _launch_command(umu_command: UmuCommand, name: str) -> LaunchCommand:
+    launch_command = LaunchCommand(name=name, command=umu_command.command)
+    launch_command.env = umu_command.env
+    return launch_command

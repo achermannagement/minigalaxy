@@ -6,7 +6,7 @@
 # 1. Download the image, utils and dependencies
 # 2. Unpack the base image
 # 3. Build a wheel for MG
-# 4. Install carefully picked, compatible versions of 'requests' and 'PyGObject' + minigalaxy
+# 4. Install the pinned runtime dependencies from uv.lock and minigalaxy
 # 5. add/patch/override appimage specific files
 # 6. Repack
 # 7. Enjoy
@@ -82,8 +82,9 @@ yum -y install \
   cairo-gobject-devel \
   gobject-introspection-devel \
   cairo-devel \
-  webkitgtk4 \
-  gtk3-devel \
+  gtk4-devel \
+  libadwaita-devel \
+  webkitgtk-6.0-devel \
   python3-gobject
 
 LINUXDEPLOY_URL="https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20250213-2/linuxdeploy-x86_64.AppImage"
@@ -102,8 +103,8 @@ chmod +x *.AppImage
 # Reason: The prepackaged does not have a fixed version URL to wget 
 # It shifts all the time when the docker container is updated.
 # Since we're already running in a manylinux docker, we can as well just extract the runtime directly
-python3.12 -m pip install python_appimage
-python3.12 -m python_appimage build local
+python3.15 -m pip install python_appimage
+python3.15 -m python_appimage build local
 mv python*AppImage python.AppImage
 BASEIMG="$(pwd)/python.AppImage"
 "${BASEIMG}" --appimage-extract

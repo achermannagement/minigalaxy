@@ -1,9 +1,12 @@
 [flake8]
+select = E,W,F,C90
 max-complexity = 10
 max-line-length = 127
 
 exclude =
     .git,
+    .venv,
+    __pycache__,
     build,
     data,
     debian,

@@ -3,21 +3,22 @@
 <component type="desktop-application">
   <id>io.github.sharkwouter.Minigalaxy</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>GPL-3.0-or-later</project_license>
+  <project_license>GPL-3.0-only</project_license>
   <name>Minigalaxy</name>
   <summary>A simple GOG client for Linux</summary>
   <description>
     <p>
-        Minigalaxy lets you download, install and play your GOG Linux games without getting in your way.
+        Minigalaxy lets you download, install and play your GOG games on Linux through UMU without getting in your way.
         </p>
     <p> Besides all that, it offers the following additional features:</p>
     <ul>
       <li>Select in which language you'd prefer to download your games</li>
       <li>Change where games are installed</li>
-      <li>Search your GOG Linux library</li>
+      <li>Search your GOG library</li>
       <li>Show all games or just the ones you've installed</li>
       <li>View the error message if a game fails to launch</li>
       <li>Enable displaying the FPS in games</li>
+      <li>Use the GTK4 interface or the Textual terminal frontend</li>
     </ul>
     <p>An account on gog.com is required to use this application.</p>
   </description>
@@ -33,7 +34,18 @@
   <provides>
     <binary>minigalaxy</binary>
   </provides>
-  <releases><release version="1.4.2" date="2026-07-05">
+  <releases><release version="2.0.0" date="2026-11-23">
+      <description>
+        <p>Implements the following changes:</p>
+        <ul>
+          <li>Move to Python 3.15 and a single uv-managed dependency set</li>
+          <li>Replace the GTK3 interface with a GTK4/libadwaita frontend using WebKitGTK 6 for login</li>
+          <li>Add a Textual terminal frontend for the main library flows</li>
+          <li>Introduce a headless core with XDG-aware paths and automatic migration from 1.x</li>
+          <li>Run Windows games through UMU, with all games treated as Windows games</li>
+        </ul>
+      </description>
+    </release><release version="1.4.2" date="2026-07-05">
       <description>
         <p>Implements the following changes:</p>
         <ul>

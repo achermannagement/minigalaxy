@@ -28,7 +28,11 @@ gettext.textdomain(TRANSLATION_DOMAIN)
 os.unsetenv("LANGUAGE")
 os.unsetenv("LANG")
 
-current_locale = Config().locale
+try:
+    current_locale = Config().locale
+except Exception:
+    logging.warning("Could not read locale from configuration", exc_info=True)
+    current_locale = ""
 # getlocale() returns the locale set by setlocale(LC_ALL, '') earlier in this
 # module, which read the environment before LANG/LANGUAGE were unset above.
 default_locale = locale.getlocale()[0]

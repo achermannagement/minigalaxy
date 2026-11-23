@@ -1,67 +1,82 @@
-from minigalaxy.game import Game
-from minigalaxy.ui.gtk import Gtk, load_ui
-from minigalaxy.ui.library_entry import LibraryEntry
+"""Library tile: renders a GameView snapshot and dispatches core commands."""
+
+from gettext import gettext as _
+
+from minigalaxy.core.state import State
+from minigalaxy.ui.gtk import load_builder
+
+_ACTIONS = {
+    State.DOWNLOADABLE: "download",
+    State.INSTALLABLE: "install",
+    State.UPDATABLE: "update",
+    State.UPDATE_INSTALLABLE: "update",
+    State.QUEUED: "cancel",
+    State.DOWNLOADING: "cancel",
+    State.INSTALLED: "launch",
+}
+
+_LABELS = {
+    State.DOWNLOADABLE: _("Download"),
+    State.INSTALLABLE: _("Install"),
+    State.UPDATABLE: _("Update"),
+    State.UPDATE_INSTALLABLE: _("Update"),
+    State.QUEUED: _("Cancel download"),
+    State.DOWNLOADING: _("Cancel download"),
+    State.INSTALLED: _("Launch"),
+    State.INSTALLING: _("Installing…"),
+    State.UPDATING: _("Updating…"),
+    State.UNINSTALLING: _("Uninstalling…"),
+    State.VERIFYING: _("Verifying…"),
+    State.NOTLAUNCHABLE: _("Not launchable"),
+}
 
 
-@Gtk.Template(string=load_ui("gametile.ui"))
-class GameTile(LibraryEntry, Gtk.Box):
-    __gtype_name__ = "GameTile"
+class GameTile:
+    def __init__(self, view, dispatch):
+        self._dispatch = dispatch
+        self._game_id = view.game_id
+        self._download_id = ""
+        self._main_action = ""
+        builder = load_builder("gametile.ui")
+        self.widget = builder.get_object("tile")
+        self.name_label = builder.get_object("name_label")
+        self.state_label = builder.get_object("state_label")
+        self.dlcs_label = builder.get_object("dlcs_label")
+        self.progress_bar = builder.get_object("progress_bar")
+        self.main_button = builder.get_object("main_button")
+        self.secondary_button = builder.get_object("secondary_button")
+        self.main_button.connect("clicked", self._on_main)
+        self.secondary_button.connect("clicked", self._on_secondary)
+        self.render(view)
 
-    image = Gtk.Template.Child()
-    button = Gtk.Template.Child()
-    button_cancel = Gtk.Template.Child()
-    menu_button = Gtk.Template.Child()
-    platform_icon_bar_placeholder = Gtk.Template.Child()
-    menu_button_update = Gtk.Template.Child()
-    menu_button_dlc = Gtk.Template.Child()
-    menu_button_uninstall = Gtk.Template.Child()
-    dlc_scroll_panel = Gtk.Template.Child()
-    dlc_horizontal_box = Gtk.Template.Child()
-    menu_button_information = Gtk.Template.Child()
-    menu_button_properties = Gtk.Template.Child()
-    progress_bar = Gtk.Template.Child()
+    def set_download_id(self, download_id: str) -> None:
+        self._download_id = download_id
 
-    def __init__(self, parent_library, game: Game):
-        super().__init__(parent_library, game)
-        Gtk.Frame.__init__(self)
+    def render(self, view) -> None:
+        self._game_id = view.game_id
+        self.name_label.set_label(view.name)
+        self.state_label.set_label(view.message or _LABELS.get(view.state, view.state.name))
+        self.dlcs_label.set_label(_("DLC: {}").format(", ".join(view.dlcs)) if view.dlcs else "")
+        self.progress_bar.set_fraction(min(max(view.progress, 0), 100) / 100)
+        self._set_buttons(view)
+        if view.hidden:
+            self.widget.add_css_class("dim-label")
+        else:
+            self.widget.remove_css_class("dim-label")
 
-        self.init_ui_elements()
+    def _set_buttons(self, view) -> None:
+        self._main_action = _ACTIONS.get(view.state, "")
+        self.main_button.set_label(_LABELS.get(view.state, view.state.name))
+        self.main_button.set_sensitive(bool(self._main_action))
+        self.main_button.set_visible(view.state != State.NOTLAUNCHABLE)
+        self.secondary_button.set_visible(view.state is State.INSTALLED)
+        self.secondary_button.set_sensitive(view.state is State.INSTALLED)
 
-    def __str__(self):
-        return self.game.name
+    def _on_main(self, *_args) -> None:
+        if self._main_action:
+            self._dispatch(
+                self._main_action, game_id=self._game_id, download_id=self._download_id
+            )
 
-    @Gtk.Template.Callback("on_button_clicked")
-    def on_button_click(self, widget) -> None:
-        super().run_primary_action(widget)
-
-    @Gtk.Template.Callback("on_menu_button_information_clicked")
-    def show_information(self, button):
-        super().show_information(button)
-
-    @Gtk.Template.Callback("on_menu_button_properties_clicked")
-    def show_properties(self, button):
-        super().show_properties(button)
-
-    @Gtk.Template.Callback("on_button_cancel_clicked")
-    def on_button_cancel(self, widget):
-        super().confirm_and_cancel_download(widget)
-
-    @Gtk.Template.Callback("on_menu_button_uninstall_clicked")
-    def on_menu_button_uninstall(self, widget):
-        super().confirm_and_uninstall(widget)
-
-    @Gtk.Template.Callback("on_menu_button_update_clicked")
-    def on_menu_button_update(self, widget):
-        super().run_update(widget)
-
-    @Gtk.Template.Callback("recalculate_dlc_list_size")
-    def recalc_dlc_list_size(self, widget, *data):
-        super().recalc_dlc_list_size(self.dlc_scroll_panel, self.dlc_horizontal_box)
-
-    def state_installed(self):
-        self.menu_button.get_style_context().add_class("suggested-action")
-        super().state_installed()
-
-    def state_uninstalling(self):
-        self.menu_button.get_style_context().remove_class("suggested-action")
-        super().state_uninstalling()
+    def _on_secondary(self, *_args) -> None:
+        self._dispatch("uninstall", game_id=self._game_id)

@@ -9,7 +9,7 @@ A simple GOG client for Linux.
 The most important features of Minigalaxy:
 
 - Log in with your GOG account
-- Download the Linux games you own on GOG
+- Download the games you own on GOG
 - Launch them!
 
 In addition to that, Minigalaxy also allows you to:
@@ -18,12 +18,12 @@ In addition to that, Minigalaxy also allows you to:
 - Install and update DLC
 - Select which language you'd prefer to download your games in
 - Change where games are installed
-- Search your GOG Linux library
+- Search your GOG library
 - Show all games or just the ones you've installed
 - View the error message if a game fails to launch
 - Enable displaying the FPS in games
-- Use the system's ScummVM or DOSBox installation
-- Install Windows games using Wine
+- Use the GTK4 desktop interface or the Textual terminal interface
+- Install and launch Windows games through UMU
 
 ### **Important:** GOG compatibility
 GOG has changed some of their API responses around May-July 2026 (exact point in time not known).
@@ -33,16 +33,10 @@ This required to change how Minigalaxy retrieves some pieces of data.
 Any version of Minigalaxy from before the date mentioned above will NOT be able to show and install all 
 linux and windows games correctly.
 
-The first release working with the new APIs will be **1.4.2**.
+The first release working with the new APIs was **1.4.2**; the current release is **2.0.0**.
 
 ### Backwards compatibility
-Minigalaxy version 1.3.2 and higher change some aspects of windows game installations through wine.
-It will try to adapt already installed games to the new concept when launched through Minigalaxy.
-
-The windows installer in wine now uses a 2-step attempt to install games. 
-1. An unattended installer.
-2. In case this fails, the regular installation wizard will open. **Please do not change** the  
-install directory 'c:\game' given in the wizard as this an elementary part of the wine fix.
+Minigalaxy 2.0.0 migrates configuration and library paths from 1.x automatically on first start without deleting the original data. Games installed by older releases through Wine are flagged for review, because 2.0.0 installs and launches every game through UMU.
 
 ## Supported languages
 
@@ -70,34 +64,14 @@ Currently, Minigalaxy can be displayed in the following languages:
 
 ## System requirements
 
-Minigalaxy should work on the following distributions:
+Minigalaxy 2.0.0 needs a Linux distribution with Python 3.15 and the GTK 4 stack. Both Wayland and X11 sessions are supported. The required dependencies are:
 
-- Debian 10 or newer
-- Ubuntu 18.10 or newer
-- Linux Mint 20 or newer
-- Arch Linux
-- Manjaro
-- Fedora Linux 31 or newer
-- Gentoo Linux
-- openSUSE Tumbleweed and Leap 15.2 or newer
-- MX Linux 19 or newer
-- Solus
-- Void Linux
-
-Minigalaxy does **not** ship for the following distributions because they do not contain the required version of PyGObject:
-
-- Ubuntu 18.04
-- Linux Mint 19.3
-- openSUSE 15.1
-
-Other Linux distributions may work as well. Minigalaxy requires the following dependencies:
-
-- GTK+
-- Python 3.10+
-- PyGObject 3.29.1+
-- Webkit2gtk with API version 4.0 support
-- Python Requests
-- gettext
+- Python 3.15+
+- PyGObject 3.58+ with the GTK 4 and libadwaita typelibs
+- WebKitGTK 6 (`gir1.2-webkit-6.0`) for the login window
+- requests 2.34+ and textual 7.x (installed with Minigalaxy)
+- UMU (`umu-runner`) for installing and launching Windows games
+- gettext when building from source
 
 ## Installation
 

@@ -1,24 +1,26 @@
 import os
 import sys
 
+from minigalaxy import xdg
+
 LAUNCH_DIR = os.path.abspath(os.path.dirname(sys.argv[0]))
 if LAUNCH_DIR == "/bin" or LAUNCH_DIR == "/sbin":
     LAUNCH_DIR = "/usr" + LAUNCH_DIR
 
-CONFIG_DIR = os.path.join(os.getenv('XDG_CONFIG_HOME', os.path.expanduser('~/.config')), "minigalaxy")
-CONFIG_GAMES_DIR = os.path.join(CONFIG_DIR, "games")
-CONFIG_FILE_PATH = os.path.join(CONFIG_DIR, "config.json")
-CACHE_DIR = os.path.join(os.getenv('XDG_CACHE_HOME', os.path.expanduser('~/.cache')), "minigalaxy")
-DOWNLOAD_DIR = os.path.join(os.getenv('MINIGALAXY_DOWNLOAD_DIR', CACHE_DIR), "download")
-LOG_DIR = CACHE_DIR
-LOG_FILE_PATH = os.path.join(LOG_DIR, "minigalaxy.log")
+CONFIG_DIR = str(xdg.config_dir())
+CONFIG_FILE_PATH = str(xdg.config_dir() / "config.json")
+CONFIG_GAMES_DIR = str(xdg.game_state_dir())
+CACHE_DIR = str(xdg.cache_dir())
+DOWNLOAD_DIR = str(xdg.download_dir())
+LOG_DIR = str(xdg.log_file().parent)
+LOG_FILE_PATH = str(xdg.log_file())
 
-THUMBNAIL_DIR = os.path.join(CACHE_DIR, "thumbnails")
-COVER_DIR = os.path.join(CACHE_DIR, "covers")
-ICON_DIR = os.path.join(CACHE_DIR, "icons")
-CATEGORIES_FILE_PATH = os.path.join(CACHE_DIR, "categories.json")
-APPLICATIONS_DIR = os.path.expanduser("~/.local/share/applications")
-DEFAULT_INSTALL_DIR = os.path.expanduser("~/GOG Games")
+THUMBNAIL_DIR = str(xdg.cache_dir() / "thumbnails")
+COVER_DIR = str(xdg.cache_dir() / "covers")
+ICON_DIR = str(xdg.cache_dir() / "icons")
+CATEGORIES_FILE_PATH = str(xdg.categories_file())
+APPLICATIONS_DIR = str(xdg.applications_dir())
+DEFAULT_INSTALL_DIR = str(xdg.default_install_dir())
 
 LOCALE_DIR = os.path.abspath(os.path.join(LAUNCH_DIR, "../data/mo"))
 if not os.path.exists(LOCALE_DIR):

@@ -1,5 +1,5 @@
-""" MiniGalaxy gui windows """
-# Flake8 thinks these imports are unused
-from minigalaxy.ui.window import Window             # noqa: F401
-from minigalaxy.ui.preferences import Preferences   # noqa: F401
-from minigalaxy.ui.gametile import GameTile         # noqa: F401
+"""GTK frontend package."""
+
+from minigalaxy.ui.frontend import GtkFrontend
+
+__all__ = ["GtkFrontend"]

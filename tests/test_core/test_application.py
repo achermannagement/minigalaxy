@@ -1,0 +1,295 @@
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from minigalaxy.core import EventBus, MinigalaxyApplication
+from minigalaxy.core.events import (
+    DownloadProgress, Error, GameStateChanged, InstallProgress,
+    LibraryUpdated, LoginCompleted, LoginRequired, MigrationFinished,
+)
+from minigalaxy.core.presentation import AuthStatus
+from minigalaxy.core.state import State
+from minigalaxy.file_info import FileInfo
+from minigalaxy.game import Game
+from minigalaxy.installer.model import InstallResult, InstallResultType
+
+
+class FakeConfig:
+    def __init__(self, root):
+        self.install_dir = str(root / "games")
+        self.lang = "en"
+        self.locale = ""
+        self.username = ""
+        self.refresh_token = ""
+        self.stay_logged_in = True
+        self.keep_installers = False
+        self.installed_filter = False
+        self.compat_runtime = ""
+        self.compat_runtime_path = ""
+        self.current_downloads = []
+        self.paused_downloads = {}
+        self.events = []
+
+    def start_batch_edit(self):
+        self.events.append("batch-start")
+
+    def save(self):
+        self.events.append("save")
+
+    def add_ongoing_download(self, game_id):
+        if game_id not in self.current_downloads:
+            self.current_downloads.append(game_id)
+
+    def remove_ongoing_download(self, game_id):
+        if game_id in self.current_downloads:
+            self.current_downloads.remove(game_id)
+
+
+class FakeApi:
+    def __init__(self):
+        self.game = Game("Alpha", game_id=1, url="https://gog.test/alpha")
+
+    def check_connectivity(self):
+        return True
+
+    def authenticate(self, login_code=None, refresh_token=None):
+        return "new-token"
+
+    def get_login_url(self):
+        return "https://auth.example/login"
+
+    def get_redirect_url(self):
+        return "https://auth.example/callback"
+
+    def get_user_info(self):
+        return "tester"
+
+    def get_owned_products_ids(self):
+        return []
+
+    def get_library_page(self, page):
+        return [self.game], "", True
+
+    def get_info(self, game):
+        return {"expanded_dlcs": [], "downloads": {"installers": []}}
+
+    def get_version(self, game, dlc_title="", gameinfo=None):
+        return "1.0"
+
+    def get_download_info(self, game, dlc_title="", lang=""):
+        return {
+            "name": "Alpha installer", "os": "windows",
+            "files": [{"downlink": "https://gog.test/downlink"}],
+        }
+
+    def get_real_download_link(self, link):
+        return "https://gog.test/Alpha.exe"
+
+    def get_download_file_info(self, link):
+        return FileInfo(md5="", size=100)
+
+
+class FakeDownloadManager:
+    def __init__(self, auto_finish=False):
+        self.auto_finish = auto_finish
+        self.downloaded = []
+        self.canceled = []
+        self.shutdown_calls = 0
+
+    def download(self, downloads):
+        self.downloaded.extend(downloads)
+        if self.auto_finish:
+            for download in downloads:
+                download.finish()
+
+    def cancel_download(self, downloads, *args, **kwargs):
+        self.canceled.extend(downloads)
+
+    def shutdown(self):
+        self.shutdown_calls += 1
+
+
+class FakeFrontend:
+    def __init__(self, answer=True):
+        self.answer = answer
+        self.notifications = []
+        self.errors = []
+
+    def run(self):
+        pass
+
+    def close(self):
+        pass
+
+    def show_error(self, message, detail=""):
+        self.errors.append(message)
+
+    def ask_question(self, message):
+        return self.answer
+
+    def request_login(self, auth_url, redirect_url=""):
+        return "auth-code"
+
+    def show_notification(self, message):
+        self.notifications.append(message)
+
+    def open_url(self, url):
+        pass
+
+
+class FakeCompatibility:
+    def __init__(self, config=None):
+        self.installed = []
+        self.launched = []
+        self.uninstalled = []
+
+    def install(self, game, installer_inventory=None, result_callback=None, config=None):
+        self.installed.append(game.id)
+        result_callback(InstallResult(game.id, InstallResultType.SUCCESS, "done"))
+
+    def uninstall(self, game):
+        self.uninstalled.append(game.id)
+        return "ok"
+
+    def get_launch_commands(self, game):
+        return ["launch-command"]
+
+    def launch(self, game, execute_command):
+        self.launched.append((game.id, execute_command))
+        return ""
+
+    def set_runtime(self, name, path=""):
+        self.runtime = (name, path)
+
+
+class TestApplicationCommands(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        (self.root / "games").mkdir()
+        self.config = FakeConfig(self.root)
+        self.api = FakeApi()
+        self.downloads = FakeDownloadManager(auto_finish=True)
+        self.frontend = FakeFrontend()
+        self.compat = FakeCompatibility()
+        self.bus = EventBus()
+        self.events = []
+        state_dir = self.root / "state"
+        state_dir.mkdir()
+        self.api.game.status_file_path = str(state_dir / "alpha.json")
+        for event_type in (LoginCompleted, LibraryUpdated, GameStateChanged,
+                           DownloadProgress, InstallProgress, Error, MigrationFinished):
+            self.bus.subscribe(event_type, self.events.append)
+        self.app = MinigalaxyApplication(
+            self.config, self.api, self.downloads, self.bus,
+            frontend=self.frontend, compatibility=self.compat,
+        )
+
+    def tearDown(self):
+        self.app.shutdown()
+        self.bus.close()
+        self.temp.cleanup()
+
+    def _wait_for_events(self):
+        self.bus.wait_for_idle(timeout=10)
+        return [type(event) for event in self.events]
+
+    def test_start_authenticates_and_loads_library(self):
+        self.assertTrue(self.app.start().result(timeout=5))
+        snapshot = self.app.snapshot()
+        self.assertEqual(AuthStatus.SIGNED_IN, snapshot.auth.status)
+        self.assertEqual("tester", snapshot.auth.username)
+        self.assertEqual("new-token", self.config.refresh_token)
+        self.assertEqual(1, len(snapshot.games))
+        self.assertIn(LoginCompleted, self._wait_for_events())
+        self.assertIn(LibraryUpdated, self._wait_for_events())
+
+    def test_login_prompts_once_and_submits_code_once(self):
+        self.config.stay_logged_in = False
+        login_required = []
+        self.bus.subscribe(LoginRequired, login_required.append)
+        with patch.object(self.frontend, "request_login", return_value="auth-code") as prompt, \
+                patch.object(self.api, "authenticate", wraps=self.api.authenticate) as authenticate:
+            self.assertTrue(self.app.login().result(timeout=5))
+        prompt.assert_called_once()
+        authenticate.assert_called_once()
+        self.assertEqual("auth-code", authenticate.call_args.kwargs.get("login_code"))
+        self.bus.wait_for_idle()
+        self.assertEqual(1, len(login_required))
+
+    def test_shutdown_uses_live_install_queue(self):
+        from minigalaxy.installer import core as installer_core
+
+        queue = MagicMock()
+        queue.shutdown.return_value = types.SimpleNamespace(title="Alpha")
+        queue.worker = None
+        with patch.object(installer_core, "INSTALL_QUEUE", queue):
+            self.app.shutdown()
+        queue.shutdown.assert_called_once()
+        self.assertTrue(any("Alpha" in message for message in self.frontend.notifications))
+
+    def test_download_install_and_launch_game(self):
+        self.app.library.refresh()
+        future = self.app.download_game(1)
+        self.assertTrue(future.result(timeout=5))
+        view = next(v for v in self.app.snapshot().games if v.game_id == 1)
+        self.assertEqual(State.INSTALLED, view.state)
+        self.assertEqual([1], self.compat.installed)
+        self.assertEqual([], self.config.current_downloads)
+        self.assertTrue(self.app.launch_game(1).result(timeout=5))
+        self.assertEqual([(1, "launch-command")], self.compat.launched)
+        self._wait_for_events()
+        self.assertIn(InstallProgress, [type(e) for e in self.events])
+
+    def test_cancel_download_restores_state(self):
+        self.downloads.auto_finish = False
+        self.app.library.refresh()
+        self.assertTrue(self.app.download_game(1).result(timeout=5))
+        self.assertEqual(1, len(self.downloads.downloaded))
+        self.assertTrue(self.app.cancel_download(1).result(timeout=5))
+        self.assertEqual(1, len(self.downloads.canceled))
+        view = next(v for v in self.app.snapshot().games if v.game_id == 1)
+        self.assertEqual(State.DOWNLOADABLE, view.state)
+        self.assertEqual([], self.config.current_downloads)
+
+    def test_uninstall_and_compat_runtime(self):
+        self.app.library.refresh()
+        self.assertTrue(self.app.uninstall_game(1).result(timeout=5))
+        self.assertEqual([1], self.compat.uninstalled)
+        self.app.set_compat_runtime("umu", "/tmp/umu").result(timeout=5)
+        self.assertEqual("umu", self.config.compat_runtime)
+        self.assertEqual(("umu", "/tmp/umu"), self.compat.runtime)
+
+    def test_filters_flow_through_store(self):
+        self.app.library.refresh()
+        self.app.set_filters(search="alp", installed_only=True).result(timeout=5)
+        self.assertEqual("alp", self.app.snapshot().filters.search)
+        self.assertTrue(self.app.snapshot().filters.installed_only)
+
+    def test_logout_clears_credentials(self):
+        self.config.refresh_token = "token"
+        self.config.username = "tester"
+        self.app.logout().result(timeout=5)
+        self.assertEqual("", self.config.refresh_token)
+        self.assertEqual("", self.config.username)
+
+    def test_migrate_publishes_finished_event(self):
+        report = types.SimpleNamespace(render=lambda: "migration complete")
+        with patch("minigalaxy.migration.migrate", return_value=report) as migrate:
+            result = self.app.migrate(dry_run=True).result(timeout=5)
+        self.assertTrue(migrate.called)
+        self.assertTrue(migrate.call_args.kwargs["dry_run"])
+        self.assertIs(report, result)
+        self.assertIn(MigrationFinished, self._wait_for_events())
+        self.assertIn("migration complete", self.frontend.notifications)
+
+    def test_shutdown_is_idempotent(self):
+        self.app.shutdown()
+        self.app.shutdown()
+        self.assertEqual(1, self.downloads.shutdown_calls)
+
+
+if __name__ == "__main__":
+    unittest.main()

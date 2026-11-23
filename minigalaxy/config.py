@@ -1,6 +1,9 @@
 import logging
 import os
 import json
+import shutil
+from collections.abc import Mapping
+from datetime import datetime
 
 from minigalaxy import Platform
 from minigalaxy.paths import CONFIG_FILE_PATH, DEFAULT_INSTALL_DIR
@@ -10,6 +13,9 @@ from minigalaxy.paths import CONFIG_FILE_PATH, DEFAULT_INSTALL_DIR
 UI_DOWNLOAD_THREADS = 4
 # Game download threads are for long-running downloads like games, DLC or updates
 DEFAULT_DOWNLOAD_THREAD_COUNT = 4
+
+SCHEMA_VERSION = 2
+DEPRECATED_CONFIG_KEYS = frozenset({"platform_mode", "show_windows_games"})
 
 
 class Config:
@@ -26,17 +32,22 @@ class Config:
         self.__load()
 
     def __load(self) -> None:
+        self.__config = {}
+        # reset cached transformed properties
+        self.__platform_mode = None
         if not os.path.isfile(self.__config_file):
             return
 
         with open(self.__config_file, "r", encoding="utf-8") as file:
             try:
-                self.__config = json.loads(file.read())
+                loaded = json.loads(file.read())
             except (json.decoder.JSONDecodeError, UnicodeDecodeError):
-                logging.warning("Reading config.json failed, creating new config file.")
-                os.remove(self.__config_file)
-        # reset cached transformed properties
-        self.__platform_mode = None
+                self.__backup_corrupt_config()
+                return
+        if not isinstance(loaded, dict):
+            self.__backup_corrupt_config()
+            return
+        self.__config = loaded
 
         # property migration
         if "show_windows_games" in self.__config and "platform_mode" not in self.__config:
@@ -44,16 +55,39 @@ class Config:
             del self.__config["show_windows_games"]
             new_mode = "linux,windows" if value else Platform.LINUX
             logging.info("Migrating 'show_windows_games=%s' to 'platform_mode=%s", value, new_mode)
-            self.platform_mode = new_mode
+            self.__config["platform_mode"] = new_mode
+
+    def __backup_corrupt_config(self) -> None:
+        timestamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+        backup_file = f"{self.__config_file}.corrupt-{timestamp}.bak"
+        try:
+            shutil.copy2(self.__config_file, backup_file)
+        except OSError:
+            logging.warning("Reading config.json failed; backup to %s failed.", backup_file)
+        else:
+            logging.warning("Reading config.json failed; original backed up to %s.", backup_file)
 
     def __write(self) -> None:
         if not os.path.isfile(self.__config_file):
             config_dir = os.path.dirname(self.__config_file)
             os.makedirs(config_dir, mode=0o700, exist_ok=True)
+        data = dict(self.__config)
+        data["schema_version"] = SCHEMA_VERSION
+        for key in DEPRECATED_CONFIG_KEYS:
+            data.pop(key, None)
         temp_file = f"{self.__config_file}.tmp"
         with open(temp_file, "w", encoding="utf-8") as file:
-            file.write(json.dumps(self.__config, ensure_ascii=False))
+            file.write(json.dumps(data, ensure_ascii=False))
         os.rename(temp_file, self.__config_file)
+
+    def update_values(self, values: Mapping[str, object]) -> None:
+        """Merge config values, then persist them once (used by migration)."""
+        for key, value in values.items():
+            if key in DEPRECATED_CONFIG_KEYS or key == "schema_version":
+                continue
+            self.__config[key] = value
+        self.__platform_mode = None
+        self.save()
 
     def __as_list(self, value: str):
         return value.split(",") if str else []
@@ -232,6 +266,38 @@ class Config:
     @create_applications_file.setter
     def create_applications_file(self, new_value: bool) -> None:
         self.__set_and_write("create_applications_file", new_value)
+
+    @property
+    def compat_runtime(self) -> str:
+        return self.__config.get("compat_runtime", "GE-Proton")
+
+    @compat_runtime.setter
+    def compat_runtime(self, new_value: str) -> None:
+        self.__set_and_write("compat_runtime", new_value)
+
+    @property
+    def compat_runtime_path(self) -> str:
+        return self.__config.get("compat_runtime_path", "")
+
+    @compat_runtime_path.setter
+    def compat_runtime_path(self, new_value: str) -> None:
+        self.__set_and_write("compat_runtime_path", new_value)
+
+    @property
+    def compat_game_id(self) -> str:
+        return self.__config.get("compat_game_id", "0")
+
+    @compat_game_id.setter
+    def compat_game_id(self, new_value: str) -> None:
+        self.__set_and_write("compat_game_id", new_value)
+
+    @property
+    def ui(self) -> str:
+        return self.__config.get("ui", "auto")
+
+    @ui.setter
+    def ui(self, new_value: str) -> None:
+        self.__set_and_write("ui", new_value)
 
     @property
     def max_parallel_game_downloads(self) -> int:

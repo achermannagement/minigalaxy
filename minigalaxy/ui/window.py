@@ -1,233 +1,127 @@
-import logging
-import os
-import locale
+"""Main window: renders StoreSnapshot values and forwards user actions."""
 
-from minigalaxy.download_manager import DownloadManager
-from minigalaxy.ui.categoryfilters import CategoryFilters
-from minigalaxy.ui.login import Login
-from minigalaxy.ui.preferences import Preferences
-from minigalaxy.ui.about import About
-from minigalaxy.api import Api
-from minigalaxy.paths import THUMBNAIL_DIR, COVER_DIR, ICON_DIR
-from minigalaxy.translation import _
-from minigalaxy.ui.library import Library
-from minigalaxy.ui.gtk import Gtk, Gdk, Notify, load_ui, load_pixbuf
-from minigalaxy.config import Config
-from minigalaxy.ui.download_list import DownloadManagerList
+from gettext import gettext as _
+
+from minigalaxy.core.library import matches_filters
+from minigalaxy.core.presentation import AuthStatus
+from minigalaxy.ui.download_list import DownloadRow
+from minigalaxy.ui.gametile import GameTile
+from minigalaxy.ui.gtk import Adw, load_builder
 
 
-@Gtk.Template(string=load_ui("application.ui"))
-class Window(Gtk.ApplicationWindow):
-    __gtype_name__ = "Window"
+class MainWindow:
+    def __init__(self, app, dispatch, actions):
+        self._dispatch = dispatch
+        self._actions = actions
+        self._updating = False
+        self.migration_report = ""
 
-    HeaderBar = Gtk.Template.Child()
-    header_sync = Gtk.Template.Child()
-    header_installed = Gtk.Template.Child()
-    header_search = Gtk.Template.Child()
-    menu_about = Gtk.Template.Child()
-    menu_preferences = Gtk.Template.Child()
-    menu_logout = Gtk.Template.Child()
-    window_library = Gtk.Template.Child()
-    download_list_button = Gtk.Template.Child()
-    download_list = Gtk.Template.Child()
+        builder = load_builder("window.ui")
+        self.widget = builder.get_object("root")
+        self.window = Adw.ApplicationWindow(application=app, title="Minigalaxy")
+        self.window.set_default_size(1000, 700)
+        self.window.set_content(self.widget)
+        self.window.connect("close-request", self._on_close_request)
 
-    def __init__(self, config: Config, api: 'Api', download_manager: DownloadManager, name="Minigalaxy"):
-        current_locale = config.locale
-        default_locale = locale.getlocale()[0]
-        if current_locale == '':
-            locale.setlocale(locale.LC_ALL, (default_locale, 'UTF-8'))
-        else:
-            try:
-                locale.setlocale(locale.LC_ALL, (current_locale, 'UTF-8'))
-            except NameError:
-                locale.setlocale(locale.LC_ALL, (default_locale, 'UTF-8'))
-        Gtk.ApplicationWindow.__init__(self, title=name)
+        self.window_title = builder.get_object("window_title")
+        self.view_stack = builder.get_object("view_stack")
+        self.status_page = builder.get_object("status_page")
+        self.toast_overlay = builder.get_object("toast_overlay")
+        self.library_grid = builder.get_object("library_grid")
+        self.download_list = builder.get_object("download_list")
+        self.search_entry = builder.get_object("search_entry")
+        self.installed_toggle = builder.get_object("installed_toggle")
+        self.login_button = builder.get_object("login_button")
 
-        self.api = api
-        self.config = config
-        self.download_manager = download_manager
-        self.search_string = ""
-        self.offline = False
+        builder.get_object("refresh_button").connect("clicked", self._on_refresh)
+        self.search_entry.connect("search-changed", self._on_search_changed)
+        self.installed_toggle.connect("toggled", self._on_installed_toggled)
+        self.login_button.connect("clicked", self._on_login)
+        builder.get_object("preferences_button").connect("clicked", self._on_preferences)
+        builder.get_object("about_button").connect("clicked", self._on_about)
 
-        # Initialize notifications module
-        Notify.init("minigalaxy")
+    def present(self) -> None:
+        self.window.present()
 
-        # Set library
-        self.library = Library(self, config, api, download_manager)
+    def close(self) -> None:
+        self.window.close()
 
-        self.window_library.add(self.library)
-        self.header_installed.set_active(self.config.installed_filter)
-        self.download_list.add(DownloadManagerList(self.download_manager, self, self.config))
-
-        # Set the icon
-        icon = load_pixbuf("io.github.sharkwouter.Minigalaxy.png")
-        self.set_default_icon_list([icon])
-
-        # Set theme
-        settings = Gtk.Settings.get_default()
-        if self.config.use_dark_theme is True:
-            settings.set_property("gtk-application-prefer-dark-theme", True)
-        else:
-            settings.set_property("gtk-application-prefer-dark-theme", False)
-
-        # Show the window
-        if self.config.keep_window_maximized:
-            self.maximize()
-        self.show_all()
-
-        self.make_directories()
-
-    def load_library(self):
-        """
-        This method attempts to connect to GOG and load all games. Must be called after initial construction of the window.
-        It is separate from the constructor because this method might close the application on login errors.
-        Before this happens, a destroy event for global resources like ThreadPools must be registered.
-        Otherwise, the application will freeze.
-        """
-        # Interact with the API
-        logging.debug("Checking API connectivity...")
-        self.offline = not self.api.can_connect()
-        logging.debug("Done checking API connectivity, status: %s", "offline" if self.offline else "online")
-        if not self.offline:
-            try:
-                logging.debug("Authenticating...")
-                self.__authenticate()
-                logging.debug("Authenticated as: %s", self.api.get_user_info())
-                self.HeaderBar.set_subtitle(self.api.get_user_info())
-            except Exception:
-                logging.warning("Starting in offline mode after receiving exception", exc_info=1)
-                self.offline = True
-        self.sync_library()
-
-    @Gtk.Template.Callback("filter_library")
-    def filter_library(self, switch, _=""):
-        self.library.filter_library(switch)
-        if switch == self.header_installed:
-            self.config.installed_filter = switch.get_active()
-
-    @Gtk.Template.Callback("on_menu_preferences_clicked")
-    def show_preferences(self, button):
-        preferences_window = Preferences(parent=self, config=self.config, download_manager=self.download_manager)
-        preferences_window.run()
-        preferences_window.destroy()
-
-    @Gtk.Template.Callback("on_menu_about_clicked")
-    def show_about(self, button):
-        about_window = About(self)
-        about_window.run()
-        about_window.destroy()
-
-    @Gtk.Template.Callback("on_menu_category_filter_clicked")
-    def show_categories(self, button):
-        category_filters_window = CategoryFilters(self, self.library)
-        category_filters_window.run()
-        category_filters_window.destroy()
-
-    @Gtk.Template.Callback("on_menu_logout_clicked")
-    def logout(self, button):
-        question = _("Are you sure you want to log out of GOG?")
-        if self.show_question(question):
-            # Unset everything which is specific to this user
-            self.HeaderBar.set_subtitle("")
-            self.config.username = ""
-            self.config.refresh_token = ""
-            self.hide()
-            # Show the login screen
-            self.__authenticate()
-            self.HeaderBar.set_subtitle(self.api.get_user_info())
-            self.sync_library()
-            self.show_all()
-
-    @Gtk.Template.Callback("on_window_state_event")
-    def on_window_state_event(self, widget, event):
-        if event.new_window_state & Gdk.WindowState.MAXIMIZED:
-            self.config.keep_window_maximized = True
-        else:
-            self.config.keep_window_maximized = False
-
-    @Gtk.Template.Callback("on_header_sync_clicked")
-    def sync_library(self, _=""):
-        if self.library.offline:
-            self.__authenticate()
-        self.library.update_library()
-
-    def make_directories(self):
-        # Create the thumbnails directory
-        if not os.path.exists(THUMBNAIL_DIR):
-            os.makedirs(THUMBNAIL_DIR, mode=0o755)
-        # Create the covers directory
-        if not os.path.exists(COVER_DIR):
-            os.makedirs(COVER_DIR, mode=0o755)
-        # Create the icons directory
-        if not os.path.exists(ICON_DIR):
-            os.makedirs(ICON_DIR, mode=0o755)
-
-    def reset_library(self):
-        self.library.reset()
-
-    def update_library(self):
-        self.library.update_library()
-
-    def show_error(self, text, secondary_text=""):
-        dialog = Gtk.MessageDialog(
-            parent=self,
-            modal=True,
-            destroy_with_parent=True,
-            message_type=Gtk.MessageType.ERROR,
-            buttons=Gtk.ButtonsType.OK,
-            text=text
+    def render(self, snapshot) -> None:
+        self._updating = True
+        subtitle = snapshot.auth.username or (_("Offline") if snapshot.offline else _("Your GOG library"))
+        self.window_title.set_subtitle(subtitle)
+        self.login_button.set_label(
+            _("Log out") if snapshot.auth.status is AuthStatus.SIGNED_IN else _("Log in")
         )
-        if secondary_text:
-            dialog.format_secondary_text(secondary_text)
-        dialog.set_position(Gtk.WindowPosition.CENTER_ALWAYS)
-        dialog.run()
-        dialog.destroy()
-
-    def show_question(self, text, secondary_text=""):
-        dialog = Gtk.MessageDialog(
-            parent=self,
-            flags=Gtk.DialogFlags.MODAL,
-            message_type=Gtk.MessageType.WARNING,
-            buttons=Gtk.ButtonsType.OK_CANCEL,
-            message_format=text
-        )
-        if secondary_text:
-            dialog.format_secondary_text(secondary_text)
-        response = dialog.run()
-        dialog.destroy()
-        return response == Gtk.ResponseType.OK
-
-    """
-    The API remembers the authentication token and uses it
-    The token is not valid for a long time
-    """
-
-    def __authenticate(self):
-        url = None
-        if self.config.stay_logged_in:
-            token = self.config.refresh_token
+        self.search_entry.set_text(snapshot.filters.search)
+        self.installed_toggle.set_active(snapshot.filters.installed_only)
+        self._updating = False
+        self._fill_games(snapshot)
+        self._fill_downloads(snapshot)
+        if not snapshot.games:
+            self.status_page.set_description(_("No games found in your library."))
+            self.view_stack.set_visible_child_name("status")
+        elif snapshot.downloads:
+            self.view_stack.set_visible_child_name("downloads")
         else:
-            self.config.username = ""
-            self.config.refresh_token = ""
-            token = None
+            self.view_stack.set_visible_child_name("library")
 
-        # Make sure there is an internet connection
-        if not self.api.can_connect():
-            return
+    def set_loading(self, reason: str = "") -> None:
+        self.status_page.set_title(_("Loading library"))
+        self.status_page.set_description(reason or _("Fetching your games…"))
+        self.view_stack.set_visible_child_name("status")
 
-        authenticated = self.api.authenticate(refresh_token=token, login_code=url)
+    def set_migration_report(self, message: str) -> None:
+        self.migration_report = message
 
-        while not authenticated:
-            login_url = self.api.get_login_url()
-            redirect_url = self.api.get_redirect_url()
-            login = Login(login_url=login_url, redirect_url=redirect_url, parent=self)
-            response = login.run()
-            login.destroy()
-            if response == Gtk.ResponseType.DELETE_EVENT:
-                self.destroy()
-                exit(0)
-            if response == Gtk.ResponseType.NONE:
-                result = login.get_result()
-                authenticated = self.api.authenticate(login_code=result)
+    def show_toast(self, message: str) -> None:
+        self.toast_overlay.add_toast(Adw.Toast.new(message))
 
-        self.config.refresh_token = authenticated
+    def _fill_games(self, snapshot) -> None:
+        self._clear(self.library_grid)
+        for view in snapshot.games:
+            if not matches_filters(view, snapshot.filters):
+                continue
+            tile = GameTile(view, self._dispatch)
+            for download in snapshot.downloads:
+                if download.game_id == view.game_id:
+                    tile.set_download_id(download.download_id)
+                    break
+            self.library_grid.append(tile.widget)
+
+    def _fill_downloads(self, snapshot) -> None:
+        self._clear(self.download_list)
+        for view in snapshot.downloads:
+            self.download_list.append(DownloadRow(view, self._dispatch).widget)
+
+    @staticmethod
+    def _clear(container) -> None:
+        child = container.get_first_child()
+        while child is not None:
+            sibling = child.get_next_sibling()
+            container.remove(child)
+            child = sibling
+
+    def _on_refresh(self, *_args) -> None:
+        self._dispatch("refresh")
+
+    def _on_search_changed(self, entry, *_args) -> None:
+        if not self._updating:
+            self._dispatch("filters", search=entry.get_text())
+
+    def _on_installed_toggled(self, button, *_args) -> None:
+        if not self._updating:
+            self._dispatch("filters", installed_only=button.get_active())
+
+    def _on_login(self, *_args) -> None:
+        self._actions["login"]()
+
+    def _on_preferences(self, *_args) -> None:
+        self._actions["preferences"]()
+
+    def _on_about(self, *_args) -> None:
+        self._actions["about"]()
+
+    def _on_close_request(self, *_args) -> bool:
+        self._actions["quit"]()
+        return False

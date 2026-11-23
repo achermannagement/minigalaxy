@@ -1,0 +1,191 @@
+import json
+import os
+import shutil
+import tempfile
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
+
+from minigalaxy import migration, xdg
+
+
+def _snapshot(root: Path) -> dict:
+    return {str(path.relative_to(root)): path.read_bytes()
+            for path in root.rglob("*") if path.is_file()}
+
+
+class TestMigration(TestCase):
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.legacy = self.root / "config" / "minigalaxy"
+        self.cache = self.root / "cache" / "minigalaxy"
+        self.installs = self.root / "GOG Games"
+        self.target = self.root / "new-layout"
+
+    def _create_legacy_data(self):
+        (self.legacy / "games").mkdir(parents=True)
+        (self.legacy / "config.json").write_text(json.dumps({
+            "install_dir": str(self.installs),
+            "platform_mode": "linux",
+            "show_windows_games": True,
+            "wine_path": "/legacy/wine",
+            "username": "legacy-user",
+            "refresh_token": "legacy-token",
+            "keep_installers": True,
+            "future_setting": "keep-me",
+        }), encoding="utf-8")
+        (self.legacy / "games" / "My Game.json").write_text(json.dumps({
+            "version": "1.0",
+            "custom_wine": "/legacy/wine",
+        }), encoding="utf-8")
+        (self.legacy / "games" / "Native Game.json").write_text(json.dumps({
+            "version": "2.0",
+        }), encoding="utf-8")
+        (self.legacy / "games" / "Explicit Linux.json").write_text(json.dumps({
+            "version": "3.0",
+            "platform": "linux",
+        }), encoding="utf-8")
+
+        for name, game in (("thumbnails", "123"), ("covers", "123"), ("icons", "123")):
+            directory = self.cache / name
+            directory.mkdir(parents=True)
+            (directory / f"{game}.jpg").write_bytes(b"artwork")
+        (self.cache / "categories.json").write_text(json.dumps({"My Game": "Favorites"}), encoding="utf-8")
+        (self.cache / "download").mkdir(parents=True)
+        (self.cache / "download" / "setup.bin").write_bytes(b"installer")
+
+        for game in ("My Game", "Native Game"):
+            (self.installs / game).mkdir(parents=True)
+        (self.installs / "My Game" / "unins000.exe").write_bytes(b"")
+        (self.installs / "Native Game" / "start.sh").write_bytes(b"#!/bin/sh\n")
+
+    def _target_files(self) -> dict:
+        app = xdg.APP_ID
+        return {
+            "config": self.target / "config" / app / "config.json",
+            "windows_state": self.target / "state" / app / "games" / "My Game.json",
+            "native_state": self.target / "state" / app / "games" / "Native Game.json",
+            "explicit_state": self.target / "state" / app / "games" / "Explicit Linux.json",
+            "categories": self.target / "state" / app / "library.json",
+            "thumbnail": self.target / "cache" / app / "thumbnails" / "123.jpg",
+            "installer": self.target / "data" / app / "downloads" / "setup.bin",
+        }
+
+    def test_full_migration_and_source_files_unchanged(self):
+        self._create_legacy_data()
+        source_snapshot = _snapshot(self.root / "config")
+        source_snapshot.update(_snapshot(self.cache))
+
+        report = migration.migrate(self.legacy, self.target)
+
+        self.assertEqual([], report.failed)
+        self.assertTrue(report.copied)
+        self.assertIn("Copied:", report.render())
+        files = self._target_files()
+        for path in files.values():
+            self.assertTrue(path.is_file(), str(path))
+
+        config = json.loads(files["config"].read_text(encoding="utf-8"))
+        self.assertEqual(2, config["schema_version"])
+        self.assertEqual("legacy-user", config["username"])
+        self.assertEqual("legacy-token", config["refresh_token"])
+        self.assertTrue(config["keep_installers"])
+        self.assertEqual("keep-me", config["future_setting"])
+        for dropped in ("platform_mode", "show_windows_games", "wine_path"):
+            self.assertNotIn(dropped, config)
+
+        windows = json.loads(files["windows_state"].read_text(encoding="utf-8"))
+        self.assertEqual("1.0", windows["version"])
+        self.assertNotIn("custom_wine", windows)
+        self.assertNotIn("compat", windows)
+        native = json.loads(files["native_state"].read_text(encoding="utf-8"))
+        self.assertEqual("unsupported", native["compat"])
+        explicit = json.loads(files["explicit_state"].read_text(encoding="utf-8"))
+        self.assertEqual("unsupported", explicit["compat"])
+        self.assertEqual(b'{"My Game": "Favorites"}', files["categories"].read_bytes())
+        self.assertEqual(b"artwork", files["thumbnail"].read_bytes())
+        self.assertEqual(b"installer", files["installer"].read_bytes())
+
+        current = _snapshot(self.root / "config")
+        current.update(_snapshot(self.cache))
+        self.assertEqual(source_snapshot, current)
+
+    def test_second_run_is_idempotent(self):
+        self._create_legacy_data()
+        migration.migrate(self.legacy, self.target)
+        before = _snapshot(self.target)
+
+        report = migration.migrate(self.legacy, self.target)
+
+        self.assertTrue(any("Already migrated" in warning for warning in report.warnings))
+        self.assertEqual([], report.copied)
+        self.assertEqual(before, _snapshot(self.target))
+
+    def test_dry_run_writes_nothing(self):
+        self._create_legacy_data()
+        target = self.root / "dry-run-layout"
+
+        report = migration.migrate(self.legacy, target, dry_run=True)
+
+        self.assertTrue(report.dry_run)
+        self.assertTrue(report.copied)
+        self.assertEqual([], report.failed)
+        self.assertFalse(target.exists())
+        self.assertTrue(report.render().startswith("Migration dry run"))
+
+    def test_missing_legacy_data(self):
+        empty = self.root / "empty-legacy"
+        empty.mkdir()
+        target = self.root / "empty-target"
+
+        report = migration.migrate(empty, target)
+
+        self.assertEqual([], report.failed)
+        self.assertTrue(report.skipped)
+        self.assertTrue((target / "state" / xdg.APP_ID / migration.MARKER_NAME).is_file())
+        self.assertEqual([], list(empty.iterdir()))
+
+    def test_corrupt_legacy_config(self):
+        (self.legacy / "games").mkdir(parents=True)
+        bad_config = b'{ "username": "broken",'
+        (self.legacy / "config.json").write_bytes(bad_config)
+        (self.legacy / "games" / "Some Game.json").write_text('{"version": "1"}', encoding="utf-8")
+
+        report = migration.migrate(self.legacy, self.target)
+
+        self.assertTrue(report.failed)
+        self.assertEqual(bad_config, (self.legacy / "config.json").read_bytes())
+        config = json.loads(self._target_files()["config"].read_text(encoding="utf-8"))
+        self.assertEqual(2, config["schema_version"])
+        self.assertNotIn("username", config)
+        self.assertTrue((self.target / "state" / xdg.APP_ID / "games" / "Some Game.json").is_file())
+
+    def test_existing_target_config_values_are_not_overwritten(self):
+        self._create_legacy_data()
+        config_file = self._target_files()["config"]
+        config_file.parent.mkdir(parents=True)
+        config_file.write_text(json.dumps({"username": "current-user"}), encoding="utf-8")
+
+        migration.migrate(self.legacy, self.target)
+
+        config = json.loads(config_file.read_text(encoding="utf-8"))
+        self.assertEqual("current-user", config["username"])
+        self.assertEqual("legacy-token", config["refresh_token"])
+
+    def test_custom_legacy_root_and_defaults(self):
+        custom = self.root / "old-layout"
+        (custom / "cache").mkdir(parents=True)
+        (custom / "config.json").write_text('{"username": "custom"}', encoding="utf-8")
+        (custom / "cache" / "categories.json").write_text('{}', encoding="utf-8")
+
+        report = migration.migrate(custom, self.target)
+
+        self.assertEqual([], report.failed)
+        self.assertEqual("custom", json.loads(self._target_files()["config"].read_text(
+            encoding="utf-8"))["username"])
+        self.assertTrue(self._target_files()["categories"].is_file())
+        with patch.dict(os.environ, {"HOME": str(self.root), "XDG_CONFIG_HOME": str(self.root / "xdg-config"),
+                                     "XDG_CACHE_HOME": str(self.root / "xdg-cache")}, clear=True):
+            self.assertEqual(self.root / "xdg-config" / "minigalaxy", migration._legacy_config_root(None))

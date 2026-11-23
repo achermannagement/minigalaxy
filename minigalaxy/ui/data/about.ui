@@ -1,39 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Generated with glade 3.38.2 -->
 <interface domain="minigalaxy">
-  <requires lib="gtk+" version="3.20"/>
-  <template class="About" parent="GtkAboutDialog">
-    <property name="can-focus">False</property>
-    <property name="type-hint">dialog</property>
-    <property name="program-name">Minigalaxy</property>
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="libadwaita" version="1.0"/>
+  <object class="AdwAboutDialog" id="about_dialog">
+    <property name="application-name">Minigalaxy</property>
+    <property name="version">2.0.0</property>
     <property name="copyright">Copyright © 2019-2020 Wouter Wijsman</property>
-    <property name="comments" translatable="yes" context="short_description" comments="A short description of what Minigalaxy is">A simple GOG client for Linux</property>
+    <property name="comments" translatable="yes" context="short_description">A simple GOG client for Linux</property>
     <property name="website">https://github.com/sharkwouter/minigalaxy</property>
-    <property name="website-label" translatable="yes" context="github_page_link" comments="A link to the GitHub page">GitHub page</property>
-    <property name="authors">&lt;a href="https://github.com/sharkwouter"&gt;Wouter Wijsman&lt;/a&gt;
-&lt;a href="https://github.com/makson96"&gt;Tomasz Makarewicz&lt;/a&gt;
-&lt;a href="https://github.com/Odelpasso"&gt;Maxime Lombard&lt;/a&gt;
-&lt;a href="https://github.com/SvdB-nonp"&gt;SvdB-nonp&lt;/a&gt;
-&lt;a href="https://github.com/larslindq"&gt;Lars Lindqvist&lt;/a&gt;
-&lt;a href="https://github.com/TotalCaesar659"&gt;TotalCaesar659&lt;/a&gt;
-&lt;a href="https://github.com/tim77"&gt;Artem Polishchuk&lt;/a&gt;
-&lt;a href="https://github.com/BlindJerobine"&gt;BlindJerobine&lt;/a&gt;
-&lt;a href="https://github.com/JoshuaFern"&gt;Joshua Fern&lt;/a&gt;
-&lt;a href="https://github.com/stephanlachnit"&gt;Stephan Lachnit&lt;/a&gt;
-&lt;a href="https://github.com/graag"&gt;Konrad Klimaszewski&lt;/a&gt;
-&lt;a href="https://github.com/lmeunier"&gt;Laurent Meunier&lt;/a&gt;
-&lt;a href="https://github.com/zweif"&gt;zweif&lt;/a&gt;
-&lt;a href="https://github.com/phlash"&gt;Phil Ashby&lt;/a&gt;
-&lt;a href="https://github.com/mareksapota"&gt;Marek Sapota&lt;/a&gt;
-&lt;a href="https://github.com/zocker-160"&gt;zocker-160&lt;/a&gt;
-&lt;a href="https://github.com/waltercool"&gt;WalterCool&lt;/a&gt;
-&lt;a href="https://github.com/jgerrish"&gt;Joshua Gerrish&lt;/a&gt;
-&lt;a href="https://github.com/LeXofLeviafan"&gt;LeXofLeviafan&lt;/a&gt;
-&lt;a href="https://github.com/orende"&gt;orende&lt;/a&gt;
-&lt;a href="https://github.com/viacheslavka"&gt;slavka&lt;/a&gt;
-&lt;a href="https://github.com/slowsage"&gt;slowsage&lt;/a&gt;
-&lt;a href="https://github.com/GB609"&gt;GB609&lt;/a&gt;
-&lt;a href="https://github.com/kyle-zhang-42"&gt;kyle-zhang-42;&lt;/a&gt;</property>
+    <property name="developer-name">Wouter Wijsman</property>
+    <property name="artists">&lt;a href="https://opengameart.org/users/epic-runes"&gt;Epic Runes&lt;/a&gt;</property>
     <property name="translator-credits">&lt;a href="https://github.com/ArturWroblewski"&gt;Artur Wróblewski&lt;/a&gt;
 &lt;a href="https://github.com/Pyrofani"&gt;Athanasios Nektarios Karachalios Stagkas&lt;/a&gt;
 &lt;a href="https://github.com/BlindJerobine"&gt;BlindJerobine&lt;/a&gt;
@@ -59,37 +35,6 @@
 &lt;a href="https://github.com/advy99"&gt;Antonio David Villegas Yeguas&lt;/a&gt;
 &lt;a href="https://github.com/manurtinez"&gt;Manu Martinez&lt;/a&gt;
 &lt;a href="https://github.com/Unrud"&gt;Unrud&lt;/a&gt;
-&lt;a href="https://github.com/GLSWV"&gt;GLSWV&lt;/a&gt;
-</property>
-    <property name="artists">&lt;a href="https://opengameart.org/users/epic-runes"&gt;Epic Runes&lt;/a&gt;</property>
-    <property name="logo-icon-name">image-missing</property>
-    <property name="license-type">gpl-3-0</property>
-    <child internal-child="vbox">
-      <object class="GtkBox">
-        <property name="can-focus">False</property>
-        <property name="orientation">vertical</property>
-        <property name="spacing">2</property>
-        <child internal-child="action_area">
-          <object class="GtkButtonBox">
-            <property name="can-focus">False</property>
-            <property name="layout-style">end</property>
-            <child>
-              <placeholder/>
-            </child>
-            <child>
-              <placeholder/>
-            </child>
-          </object>
-          <packing>
-            <property name="expand">False</property>
-            <property name="fill">False</property>
-            <property name="position">0</property>
-          </packing>
-        </child>
-        <child>
-          <placeholder/>
-        </child>
-      </object>
-    </child>
-  </template>
+&lt;a href="https://github.com/GLSWV"&gt;GLSWV&lt;/a&gt;</property>
+  </object>
 </interface>

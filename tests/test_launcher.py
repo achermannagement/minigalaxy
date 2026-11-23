@@ -1,454 +1,215 @@
+import json
+import os
 import subprocess
+import tempfile
+from pathlib import Path
 from unittest import TestCase, mock
-from unittest.mock import MagicMock, mock_open
+from unittest.mock import MagicMock
 
-from minigalaxy import launcher, Platform
+from minigalaxy import Platform, launcher
+from minigalaxy.compat import CompatError, CompatibilityService, UmuCommand
 from minigalaxy.game import Game
 from minigalaxy.launch_command import LaunchCommand
 
 
-class LauncherTest(TestCase):
+class CompatConfig:
+    def __init__(self, runtime="GE-Proton", runtime_path="", game_id=""):
+        self.compat_runtime = runtime
+        self.compat_runtime_path = runtime_path
+        self.compat_game_id = game_id
 
-    @mock.patch("minigalaxy.launcher.get_wine_path")
-    @mock.patch('subprocess.Popen')
-    def test_winetricks_regurlar(self, mock_popen, mock_wine_path):
-        mock_wine_path.return_value = "wine"
-        game = Game("Test Game", install_dir="/test/install/dir")
-        expected_command = ['env', 'WINEPREFIX=/test/install/dir/prefix', 'WINE=wine', 'winetricks']
 
-        launcher.winetricks_game(game)
-        mock_popen.assert_called_once_with(expected_command)
+class FakeGame:
+    def __init__(self, game_id=123, install_dir="", info=None, name="Test Game"):
+        self.id = game_id
+        self.install_dir = str(install_dir)
+        self.name = name
+        self.info = info or {}
 
-    @mock.patch("minigalaxy.launcher.get_wine_path")
-    @mock.patch('subprocess.Popen')
-    def test_winetricks_custom_path(self, mock_popen, mock_wine_path):
-        mock_wine_path.return_value = "/usr/local/bin/proton-ge"
-        game = Game("Test Game", install_dir="/test/install/dir")
-        expected_command = ['env', 'WINEPREFIX=/test/install/dir/prefix', 'WINE=/usr/local/bin/proton-ge', 'winetricks']
+    def get_info(self, key, default=""):
+        return self.info.get(key, default)
 
-        launcher.winetricks_game(game)
-        mock_popen.assert_called_once_with(expected_command)
+    def get_install_directory_name(self):
+        return self.name.replace(" ", "")
 
-    def test1_determine_launcher_type(self):
-        files = ['thumbnail.jpg', 'docs', 'support', 'game', 'start.sh', 'minigalaxy-dlc.json', 'gameinfo']
-        exp = "start_script"
-        obs = launcher.determine_launcher_type(files)
-        self.assertEqual(exp, obs)
 
-    @mock.patch('shutil.which')
-    def test2_determine_launcher_type(self, mock_shutil_which):
-        mock_shutil_which.return_value = True
-        files = ['thumbnail.jpg', 'data', 'docs', 'support', 'beneath.ini', 'scummvm', 'start.sh', 'gameinfo']
-        exp = "scummvm"
-        obs = launcher.determine_launcher_type(files)
-        self.assertEqual(exp, obs)
+class LauncherCompatibilityTest(TestCase):
+    def setUp(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.root = Path(temp_dir.name)
+        self.prefix_root = self.root / "prefixes"
+        self.game_dir = self.root / "game"
+        self.game_dir.mkdir()
 
-    def test3_determine_launcher_type(self):
-        files = ['thumbnail.jpg', 'docs', 'support', 'unins000.exe', 'minigalaxy-dlc.json', 'gameinfo']
-        exp = Platform.WINDOWS
-        obs = launcher.determine_launcher_type(files)
-        self.assertEqual(exp, obs)
+        prefixes_patch = mock.patch("minigalaxy.xdg.prefixes_dir", return_value=self.prefix_root)
+        self.mock_prefixes = prefixes_patch.start()
+        self.addCleanup(prefixes_patch.stop)
 
-    @mock.patch('shutil.which')
-    def test4_determine_launcher_type(self, mock_shutil_which):
-        mock_shutil_which.return_value = True
-        files = ['thumbnail.jpg', 'docs', 'support', 'dosbox', 'minigalaxy-dlc.json', 'gameinfo']
-        exp = "dosbox"
-        obs = launcher.determine_launcher_type(files)
-        self.assertEqual(exp, obs)
+        which_patch = mock.patch("minigalaxy.compat.umu.shutil.which", return_value="/usr/bin/umu-run")
+        self.mock_which = which_patch.start()
+        self.addCleanup(which_patch.stop)
 
-    def test5_determine_launcher_type(self):
-        files = ['thumbnail.jpg', 'docs', 'support', 'game', 'minigalaxy-dlc.json', 'gameinfo']
-        exp = "final_resort"
-        obs = launcher.determine_launcher_type(files)
-        self.assertEqual(exp, obs)
+    def _game(self, info=None, name="Test Game"):
+        return FakeGame(game_id=123, install_dir=self.game_dir, info=info, name=name)
 
-    @mock.patch("minigalaxy.launcher.get_wine_path")
-    @mock.patch("minigalaxy.launcher.wine_restore_game_link", MagicMock)
-    def test1_get_windows_launch_commands(self, mock_get_wine_path: MagicMock):
-        mock_get_wine_path.return_value = "/usr/bin/wine"
-        files = [
-            "thumbnail.jpg",
-            "docs",
-            "support",
-            "game",
-            "minigalaxy-dlc.json",
-            "unins000.exe",
-            "UnityCrashHandler64.exe",
-            "nglide_config.exe",
-            "ipxconfig.exe",
-            "BNUpdate.exe",
-            "VidSize.exe",
-            "FRED2.exe",
-            "FS2.exe",
-            "start.exe",
-        ]
-        game = Game("Test Game", install_dir="/test/install/dir")
-        exp = [
-            LaunchCommand(
-                name="nglide_config.exe",
-                command=['env', 'WINEPREFIX=/test/install/dir/prefix', "/usr/bin/wine", "/test/install/dir/nglide_config.exe"]
-            ),
-            LaunchCommand(
-                name="ipxconfig.exe",
-                command=['env', 'WINEPREFIX=/test/install/dir/prefix', "/usr/bin/wine", "/test/install/dir/ipxconfig.exe"]
-            ),
-            LaunchCommand(
-                name="BNUpdate.exe",
-                command=['env', 'WINEPREFIX=/test/install/dir/prefix', "/usr/bin/wine", "/test/install/dir/BNUpdate.exe"]
-            ),
-            LaunchCommand(
-                name="VidSize.exe",
-                command=['env', 'WINEPREFIX=/test/install/dir/prefix', "/usr/bin/wine", "/test/install/dir/VidSize.exe"]
-            ),
-            LaunchCommand(
-                name="FRED2.exe",
-                command=['env', 'WINEPREFIX=/test/install/dir/prefix', "/usr/bin/wine", "/test/install/dir/FRED2.exe"]
-            ),
-            LaunchCommand(
-                name="FS2.exe",
-                command=['env', 'WINEPREFIX=/test/install/dir/prefix', "/usr/bin/wine", "/test/install/dir/FS2.exe"]
-            ),
-            LaunchCommand(
-                name="start.exe",
-                command=['env', 'WINEPREFIX=/test/install/dir/prefix', "/usr/bin/wine", "/test/install/dir/start.exe"]
-            ),
-        ]
-        obs = launcher.get_windows_launch_commands(game, files)
-        self.assertEqual(exp, obs)
+    def _service(self, config=None):
+        return CompatibilityService(config or CompatConfig())
 
-    @mock.patch("minigalaxy.launcher.get_wine_path")
-    @mock.patch("minigalaxy.launcher.wine_restore_game_link", MagicMock)
-    def test1_get_windows_launch_commands_can_choose_lnk(self, mock_get_wine_path: MagicMock):
-        mock_get_wine_path.return_value = "/usr/bin/wine"
-        files = [
-            "thumbnail.jpg",
-            "docs",
-            "support",
-            "game",
-            "minigalaxy-dlc.json",
-            "unins000.exe",
-            "UnityCrashHandler64.exe",
-            "start.lnk",
-            "start.exe",
-        ]
-        game = Game("Test Game", install_dir="/test/install/dir")
-        exp = [
-            LaunchCommand(
-                name="start.lnk",
-                command=['env', 'WINEPREFIX=/test/install/dir/prefix', "/usr/bin/wine", "/test/install/dir/start.lnk"]
-            ),
-            LaunchCommand(
-                name="start.exe",
-                command=['env', 'WINEPREFIX=/test/install/dir/prefix', "/usr/bin/wine", "/test/install/dir/start.exe"]
-            )
-        ]
-        obs = launcher.get_windows_launch_commands(game, files)
-        self.assertEqual(exp, obs)
+    def test_ge_proton_command_and_env(self):
+        command = self._service().build(self._game(), "Game.exe", ["--fullscreen"])
 
-    @mock.patch("minigalaxy.launcher.get_wine_path")
-    @mock.patch('os.path.exists')
-    @mock.patch('builtins.open', new_callable=mock_open, read_data="")
-    @mock.patch('os.chdir')
-    @mock.patch("minigalaxy.launcher.wine_restore_game_link", MagicMock)
-    def test2_get_windows_launch_commands(self, mock_os_chdir, mo, mock_exists, mock_get_wine_path):
-        mock_get_wine_path.return_value = "wine"
-        goggame_1414471894_info_content = """{
-        "buildId": "53350324452482937",
-        "clientId": "53185732904249211",
-        "gameId": "1414471894",
-        "language": "Russian",
-        "languages": [
-        "ru-RU"
-        ],
-        "name": "Metro Exodus - Sam's Story",
-        "osBitness": [
-        "64"
-        ],
-        "playTasks": [],
-        "rootGameId": "1407287452",
-        "version": 1
-        }"""
-        goggame_1407287452_info_content = """{
-        "buildId": "53350324452482937",
-        "clientId": "53185732904249211",
-        "gameId": "1407287452",
-        "language": "Russian",
-        "languages": [
-        "ru-RU"
-        ],
-        "name": "Metro Exodus",
-        "osBitness": [
-        "64"
-        ],
-        "playTasks": [
-        {
-        "category": "game",
-        "isPrimary": true,
-        "languages": [
-        "ru-RU"
-        ],
-        "name": "Metro Exodus",
-        "osBitness": [
-        "64"
-        ],
-        "path": "MetroExodus.exe",
-        "type": "FileTask"
+        self.assertEqual(["umu-run", "Game.exe", "--fullscreen"], command.command)
+        self.assertEqual({
+            "GAMEID": "0",
+            "STORE": "gog",
+            "WINEPREFIX": str(self.prefix_root / "123"),
+            "PROTONPATH": "GE-Proton",
+            "UMU_RUNTIME_UPDATE": "0",
+        }, command.env)
+
+    def test_wine_ge_command_and_env(self):
+        service = self._service(CompatConfig(runtime="Wine-GE"))
+        command = service.build(self._game(), "Game.exe")
+
+        self.assertEqual(["umu-run", "Game.exe"], command.command)
+        self.assertEqual("1", command.env["UMU_NO_PROTON"])
+        self.assertEqual("Wine-GE", command.env["PROTONPATH"])
+        self.assertEqual(str(self.prefix_root / "123"), command.env["WINEPREFIX"])
+
+    def test_custom_runtime_command_and_env(self):
+        runtime_path = self.root / "GE-Proton9-10"
+        runtime_path.mkdir()
+        service = self._service(CompatConfig(runtime="custom", runtime_path=str(runtime_path)))
+        command = service.build(self._game(), "Game.exe")
+
+        self.assertEqual(["umu-run", "Game.exe"], command.command)
+        self.assertEqual(str(runtime_path), command.env["PROTONPATH"])
+        self.assertNotIn("UMU_NO_PROTON", command.env)
+        self.assertEqual("gog", command.env["STORE"])
+
+    def test_per_game_override_and_config_override(self):
+        game = self._game(info={"compat_game_id": "gog-98765"})
+        command = self._service(CompatConfig(game_id="config-id")).build(game, "Game.exe")
+
+        self.assertEqual("gog-98765", command.env["GAMEID"])
+        self.assertEqual(str(self.prefix_root / "123"), command.env["WINEPREFIX"])
+
+        config_command = self._service(CompatConfig(game_id="config-id")).build(self._game(), "Game.exe")
+        self.assertEqual("config-id", config_command.env["GAMEID"])
+
+    def test_prefix_link_is_recreated_before_command(self):
+        prefix = self.prefix_root / "123" / "dosdevices" / "c:"
+        link = prefix / "game"
+        link.parent.mkdir(parents=True)
+        link.symlink_to("/old/install/dir", target_is_directory=True)
+
+        self._service().build(self._game(), "Game.exe")
+
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(self.game_dir.resolve(), link.resolve())
+
+    def test_runtime_catalog_is_data_driven(self):
+        from minigalaxy.compat import available_runtimes
+
+        self.assertEqual(["GE-Proton", "Wine-GE", "custom"],
+                         [runtime.key for runtime in available_runtimes()])
+
+    def test_missing_umu_raises_clear_error(self):
+        self.mock_which.return_value = None
+        with self.assertRaisesRegex(CompatError, "umu-run was not found in PATH"):
+            self._service().build(self._game(), "Game.exe")
+
+    def test_missing_custom_runtime_raises_clear_error(self):
+        service = self._service(CompatConfig(runtime="custom", runtime_path=str(self.root / "missing")))
+        with self.assertRaisesRegex(CompatError, "was not found at"):
+            service.build(self._game(), "Game.exe")
+
+    def test_primary_play_task_uses_umu_without_wine_start(self):
+        game = Game("Test Game", game_id=123, install_dir=str(self.game_dir))
+        info = {
+            "playTasks": [{
+                "isPrimary": True,
+                "path": "Binaries\\Game.exe",
+                "arguments": '-windowed -lang "en-US"',
+            }]
         }
-        ],
-        "rootGameId": "1407287452",
-        "version": 1
-        }"""
+        (self.game_dir / "goggame-123.info").write_text(json.dumps(info), encoding="utf-8")
+        files = os.listdir(self.game_dir)
 
-        def open_file(filename, mode):
-            if filename.endswith("goggame-1414471894.info"):
-                return mock_open(read_data=goggame_1414471894_info_content).return_value
-            elif filename.endswith("goggame-1407287452.info"):
-                return mock_open(read_data=goggame_1407287452_info_content).return_value
-            else:
-                print('open called with '+filename)
-                pass
-        mo.side_effect = open_file
-        mock_exists.return_value = True
-        files = ['thumbnail.jpg', 'docs', 'support', 'game', 'minigalaxy-dlc.json', 'MetroExodus.exe', 'unins000.exe',
-                 'goggame-1407287452.info', 'goggame-1414471894.info']
-        game = Game("Test Game", install_dir="/test/install/dir", game_id=1407287452)
-        exp = [
-            LaunchCommand(
-                name="goginfo",
-                command=['env', 'WINEPREFIX=/test/install/dir/prefix', 'wine', 'start', '/b', '/wait', '/d', 'c:\\game\\.',
-                         'c:\\game\\MetroExodus.exe']
-            )
-        ]
-        obs = launcher.get_windows_launch_commands(game, files)
-        self.assertEqual(exp, obs)
+        commands = launcher.get_windows_launch_commands(game, files, self._service())
 
-    @mock.patch("minigalaxy.launcher.get_wine_path")
-    @mock.patch('os.path.exists')
-    @mock.patch('builtins.open', new_callable=mock_open, read_data="")
-    @mock.patch('os.chdir')
-    @mock.patch("minigalaxy.launcher.wine_restore_game_link", MagicMock)
-    def test3_get_windows_launch_commands(self, mock_os_chdir, mo, mock_exists, mock_wine_path):
-        mock_wine_path.return_value = "wine"
-        goggame_1207658919_info_content = """{
-        "buildId": "52095557858882770",
-        "clientId": "49843178982252086",
-        "gameId": "1207658919",
-        "language": "English",
-        "languages": [
-        "en-US"
-        ],
-        "name": "Rayman Forever",
-        "playTasks": [
-        {
-        "arguments": "-conf \\"..\\\\dosboxRayman.conf\\" -conf \\"..\\\\dosboxRayman_single.conf\\" -noconsole -c \\"exit\\"",
-        "category": "game",
-        "isPrimary": true,
-        "languages": [
-            "*"
-        ],
-        "name": "Rayman Forever",
-        "path": "DOSBOX\\\\dosbox.exe",
-        "type": "FileTask",
-        "workingDir": "DOSBOX"
-        },
-        {
-        "arguments": "1207658919",
-        "category": "tool",
-        "languages": [
-            "*"
-        ],
-        "name": "Graphic Mode Setup",
-        "path": "DOSBOX\\\\GOGDOSConfig.exe",
-        "type": "FileTask",
-        "workingDir": "DOSBOX"
-        },
-        {
-        "category": "document",
-        "languages": [
-            "*"
-        ],
-        "link": "http://www.gog.com/support/rayman_forever",
-        "name": "Support",
-        "type": "URLTask"
-        },
-        {
-        "category": "document",
-        "languages": [
-            "*"
-        ],
-        "name": "Manual",
-        "path": "Manual.pdf",
-        "type": "FileTask"
-        },
-        {
-        "category": "tool",
-        "languages": [
-            "*"
-        ],
-        "name": "Mapper",
-        "path": "RayKit\\\\Mapper.exe",
-        "type": "FileTask",
-        "workingDir": "RayKit"
-        }
-        ],
-        "rootGameId": "1207658919",
-        "version": 1
-        }"""
-        mo.side_effect = (mock_open(read_data=goggame_1207658919_info_content).return_value,)
-        mock_exists.return_value = True
-        files = ['goggame-1207658919.script', 'DOSBOX', 'thumbnail.jpg', 'game.gog', 'unins000.dat', 'webcache.zip',
-                 'EULA.txt', 'Music', 'dosboxRayman_single.conf', 'Rayman', 'unins000.exe', 'support.ico', 'prefix',
-                 'goggame-1207658919.info', 'Manual.pdf', 'gog.ico', 'unins000.msg', 'goggame-1207658919.hashdb',
-                 'RayFan', 'dosboxRayman.conf', 'unins000.ini', 'thumbnail_100.jpg', 'RayKit', 'game.ins',
-                 'goggame-1207658919.ico', 'goglog.ini', 'Launch Rayman Forever.lnk', 'cloud_saves',
-                 'thumbnail_196.jpg']
-        game = Game("Test Game", install_dir="/test/install/dir")
-        exp = [
-            LaunchCommand(
-                name="goginfo",
-                command=['env', 'WINEPREFIX=/test/install/dir/prefix',
-                         'wine', 'start', '/b', '/wait', '/d', 'c:\\game\\DOSBOX',
-                         'c:\\game\\DOSBOX\\dosbox.exe', '-conf', '..\\dosboxRayman.conf',
-                         '-conf', '..\\dosboxRayman_single.conf', '-noconsole', '-c', 'exit']
-            )
-        ]
-        obs = launcher.get_windows_launch_commands(game, files)
-        self.assertEqual(exp, obs)
+        self.assertEqual(1, len(commands))
+        self.assertEqual([
+            "umu-run",
+            str(self.game_dir / "Binaries" / "Game.exe"),
+            "-windowed", "-lang", "en-US",
+        ], commands[0].command)
+        self.assertEqual("goginfo", commands[0].name)
+        self.assertEqual("gog", commands[0].env["STORE"])
 
-    def test_get_dosbox_launch_commands(self):
-        files = ['thumbnail.jpg', 'docs', 'support', 'dosbox_bbb_single.conf', 'dosbox_aaa.conf', 'dosbox']
-        game = Game("Test Game", install_dir="/test/install/dir")
-        exp = [
-            LaunchCommand(
-                name="dosbox",
-                command=["dosbox", "-conf", "dosbox_aaa.conf", "-conf", "dosbox_bbb_single.conf", "-no-console", "-c", "exit"]
-            )
-        ]
-        obs = launcher.get_dosbox_launch_commands(game, files)
-        self.assertEqual(exp, obs)
+    def test_launcher_ignores_native_linux_markers(self):
+        files = ["thumbnail.jpg", "start.sh", "dosbox", "scummvm", "game"]
+        with self.assertRaises(FileNotFoundError):
+            launcher.determine_launcher_type(files)
+        self.assertEqual(Platform.WINDOWS, launcher.determine_launcher_type(["unins000.exe"]))
 
-    def test_get_scummvm_launch_commands(self):
-        files = ['thumbnail.jpg', 'data', 'docs', 'support', 'beneath.ini', 'scummvm', 'start.sh', 'gameinfo']
-        game = Game("Test Game", install_dir="/test/install/dir")
-        exp = [
-            LaunchCommand(
-                name="scummvm",
-                command=["scummvm", "-c", "beneath.ini"]
-            )
-        ]
-        obs = launcher.get_scummvm_launch_commands(game, files)
-        self.assertEqual(exp, obs)
+    def test_unsupported_install_is_never_launched(self):
+        service = self._service()
+        game = FakeGame(info={"compat": "unsupported"})
+        with mock.patch("minigalaxy.launcher.get_compat_service", return_value=service), \
+                mock.patch("subprocess.Popen") as mock_popen:
+            self.assertIn("unsupported native Linux install", launcher.start_game(game, LaunchCommand("x", ["x"])))
+            mock_popen.assert_not_called()
 
-    def test_get_start_script_launch_commands(self):
-        game = Game("Test Game", install_dir="/test/install/dir")
-        exp = [
-            LaunchCommand(
-                name="start.sh",
-                command=["/test/install/dir/start.sh"]
-            )
-        ]
-        obs = launcher.get_start_script_launch_commands(game)
-        self.assertEqual(exp, obs)
+    def test_config_and_regedit_tools_go_through_umu(self):
+        game = self._game()
+        service = MagicMock()
+        with mock.patch("minigalaxy.launcher.get_compat_service", return_value=service):
+            launcher.config_game(game)
+            launcher.regedit_game(game)
 
-    @mock.patch('os.getcwd')
-    @mock.patch('os.chdir')
-    @mock.patch('subprocess.Popen')
-    def test1_run_game_subprocess(self, mock_popen, mock_os_chdir, mock_os_getcwd):
-        mock_process = "Mock Process"
-        mock_popen.return_value = mock_process
-        game = Game("Test Game", install_dir="/test/install/dir")
-        launch_command = LaunchCommand(
-            name="test",
-            command=["/test/install/dir/start.sh"]
+        self.assertEqual([mock.call(game, "winecfg.exe"), mock.call(game, "regedit.exe")],
+                         service.popen.call_args_list)
+
+    def test_winetricks_raises_clear_error(self):
+        with self.assertRaisesRegex(CompatError, "winetricks is not supported"):
+            launcher.winetricks_game(self._game())
+
+    def test_no_direct_wine_calls_remain(self):
+        for path in (Path(launcher.__file__), Path(__file__).parent / ".." / "minigalaxy" / "installer" / "core.py"):
+            source = path.resolve().read_text(encoding="utf-8")
+            self.assertNotIn("get_wine_path", source)
+            self.assertNotIn("WINEPREFIX=", source)
+            self.assertNotIn("'wine'", source)
+            self.assertNotIn('"wine"', source)
+
+    def test_run_game_subprocess_passes_umu_env(self):
+        process = MagicMock()
+        service = MagicMock()
+        service.runner.popen.return_value = process
+        command = LaunchCommand("Game.exe", ["umu-run", "Game.exe"])
+        command.env = {"GAMEID": "123"}
+
+        with mock.patch("minigalaxy.launcher.get_compat_service", return_value=service):
+            error, result = launcher.run_game_subprocess(self._game(), command)
+
+        self.assertEqual("", error)
+        self.assertIs(process, result)
+        service.runner.popen.assert_called_once_with(
+            UmuCommand(command.command, {"GAMEID": "123"}), cwd=str(self.game_dir)
         )
-        exp = ("", mock_process)
-        obs = launcher.run_game_subprocess(game, launch_command=launch_command)
-        self.assertEqual(exp, obs)
 
-    @mock.patch('os.getcwd')
-    @mock.patch('os.chdir')
-    @mock.patch('subprocess.Popen')
-    def test2_run_game_subprocess(self, mock_popen, mock_os_chdir, mock_os_getcwd):
-        mock_popen.side_effect = FileNotFoundError()
-        game = Game("Test Game", install_dir="/test/install/dir")
-        launch_command = LaunchCommand(
-            name="test",
-            command=["/test/install/dir/start.sh"]
-        )
-        exp = ('No executable test was found in /test/install/dir', None)
-        obs = launcher.run_game_subprocess(game, launch_command=launch_command)
-        self.assertEqual(exp, obs)
+    def test_game_that_exits_immediately_is_reported(self):
+        process = MagicMock()
+        process.wait.return_value = 0
+        process.communicate.return_value = (b"runtime exited", None)
+        game = self._game()
+        with mock.patch.object(launcher, "check_if_game_start_process_spawned_final_process", return_value="failed"):
+            self.assertEqual("runtime exited", launcher.check_if_game_started_correctly(process, game))
 
-    @mock.patch('minigalaxy.launcher.check_if_game_start_process_spawned_final_process')
-    def test1_check_if_game_started_correctly(self, mock_check_game):
-        mock_process = MagicMock()
-        mock_process.wait.side_effect = subprocess.TimeoutExpired("cmd", 1)
-        game = Game("Test Game", install_dir="/test/install/dir")
-        exp = ""
-        obs = launcher.check_if_game_started_correctly(mock_process, game)
-        self.assertEqual(exp, obs)
-
-    @mock.patch('minigalaxy.launcher.check_if_game_start_process_spawned_final_process')
-    def test2_check_if_game_started_correctly(self, mock_check_game):
-        mock_process = MagicMock()
-        mock_process.communicate.return_value = (b"Output message", None)
-        game = Game("Test Game", install_dir="/test/install/dir")
-        exp = "Output message"
-        obs = launcher.check_if_game_started_correctly(mock_process, game)
-        self.assertEqual(exp, obs)
-
-    @mock.patch('os.getpid')
-    @mock.patch('subprocess.check_output')
-    def test1_check_if_game_start_process_spawned_final_process(self, mock_check_output, mock_getpid):
-        mock_check_output.return_value = b"""UID        PID  PPID  C STIME TTY          TIME CMD
-root         1     0  0 lis24 ?        00:00:02 /sbin/init splash
-root         2     0  0 lis24 ?        00:00:00 [kthreadd]
-root         3     2  0 lis24 ?        00:00:00 [rcu_gp]
-root         4     2  0 lis24 ?        00:00:00 [rcu_par_gp]
-root         6     2  0 lis24 ?        00:00:00 [kworker/0:0H-kblockd]
-"""
-        mock_getpid.return_value = 1000
-        err_msg = "Error Message"
-        game = Game("Test Game", install_dir="/test/install/dir")
-        exp = err_msg
-        obs = launcher.check_if_game_start_process_spawned_final_process(err_msg, game)
-        self.assertEqual(exp, obs)
-
-    @mock.patch('os.getpid')
-    @mock.patch('subprocess.check_output')
-    def test2_check_if_game_start_process_spawned_final_process(self, mock_check_output, mock_getpid):
-        mock_check_output.return_value = b"""UID        PID  PPID  C STIME TTY          TIME CMD
-root         1     0  0 lis24 ?        00:00:02 /sbin/init splash
-root         2     0  0 lis24 ?        00:00:00 [kthreadd]
-root         3     2  0 lis24 ?        00:00:00 [rcu_gp]
-root         4     2  0 lis24 ?        00:00:00 [rcu_par_gp]
-root         6     2  0 lis24 ?        00:00:00 [kworker/0:0H-kblockd]
-makson    1006     2  0 lis24 ?        00:00:00 /bin/sh /home/makson/.paradoxlauncher/launcher-v2.2020.15/Paradox Launcher --pdxlGameDir /home/makson/GOG Games/Stellaris/game --gameDir /home/makson/GOG Games/Stellaris/game
-"""
-        mock_getpid.return_value = 1000
-        err_msg = "Error Message"
-        game = Game("Stellaris", install_dir="/home/makson/GOG Games")
-        exp = ""
-        obs = launcher.check_if_game_start_process_spawned_final_process(err_msg, game)
-        self.assertEqual(exp, obs)
-
-    @mock.patch('os.getpid')
-    @mock.patch('subprocess.check_output')
-    def test3_check_if_game_start_process_spawned_final_process(self, mock_check_output, mock_getpid):
-        mock_check_output.return_value = b"""UID        PID  PPID  C STIME TTY          TIME CMD
-root     12486     2  0 17:47 ?        00:00:00 [kworker/u17:3-kcryptd]
-root     12543     2  0 17:53 ?        00:00:00 [kworker/u17:1-kcryptd]
-root     12617     2  0 18:02 ?        00:00:00 [kworker/5:1-ata_sff]
-root     12652     2  0 18:07 ?        00:00:00 [kworker/0:0-events]
-root     12682     2  0 18:08 ?        00:00:00 [kworker/5:2-ata_sff]
-root     12699     2  0 18:08 ?        00:00:00 [kworker/u17:0-kcryptd]
-makson   12783  6690  1 18:09 pts/4    00:00:01 /usr/bin/python3 build/scripts-3.7/minigalaxy
-makson   12866  1378  0 18:09 pts/4    00:00:00 /bin/sh /home/makson/.paradoxlauncher/launcher-v2.2021.1/Paradox Launcher --pdxlGameDir /home/makson/GOG Games/Imperator Rome/game/launcher --gameDir /home/makson/GOG Games/Imperator Rome/game/launcher
-"""
-        mock_getpid.return_value = 1000
-        err_msg = "Error Message"
-        game = Game("Imperator: Rome", install_dir="/home/makson/GOG Games")
-        exp = ""
-        obs = launcher.check_if_game_start_process_spawned_final_process(err_msg, game)
-        self.assertEqual(exp, obs)
+    def test_process_check_accepts_child_process(self):
+        game = self._game(name="Test Game")
+        ps_output = f"user {os.getpid() + 10} 1 0 12:00 ? 00:00:00 /game/TestGame\n".encode()
+        with mock.patch.object(subprocess, "check_output", return_value=ps_output):
+            self.assertEqual("", launcher.check_if_game_start_process_spawned_final_process("failed", game))

@@ -1,3 +1,8 @@
+import json
+import os
+import shutil
+import tempfile
+from pathlib import Path
 from unittest import TestCase
 from unittest.mock import MagicMock, patch, mock_open
 
@@ -78,20 +83,16 @@ class TestConfig(TestCase):
         self.assertEqual(False, config.create_applications_file)
         self.assertEqual([], config.current_downloads)
 
-    @patch("os.remove")
-    @patch("os.path.isfile")
-    def test_invalid_config_file_is_deleted(self, mock_isfile: MagicMock, mock_remove: MagicMock):
-        mock_isfile.return_value = True
-        filename = "/this/is/a/test"
-        config_data = \
-            """
-            {
-                "locale": "locale",
-            """
-        with patch("builtins.open", mock_open(read_data=config_data)):
-            config = Config(filename)
-
-        mock_remove.assert_called_once_with(filename)
+    def test_invalid_config_file_is_backed_up(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        filename = str(directory / "config.json")
+        Path(filename).write_text('{"locale": "locale",', encoding="utf-8")
+        config = Config(filename)
+        backups = list(directory.glob("config.json.corrupt-*.bak"))
+        self.assertEqual(1, len(backups))
+        self.assertEqual('{"locale": "locale",', backups[0].read_text(encoding="utf-8"))
+        self.assertTrue(Path(filename).is_file())
 
         self.assertEqual("", config.locale)
         self.assertEqual("en", config.lang)
@@ -204,3 +205,78 @@ class TestConfig(TestCase):
         # this test can't use the getter, because that automatically wraps back to list
         self.config.platform_mode = [Platform.LINUX, Platform.WINDOWS]
         self.assertEqual("linux,windows", self.config._Config__config["platform_mode"])
+
+    def test_schema_version_and_compat_settings(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        config_file = directory / "config.json"
+        config = Config(str(config_file))
+        self.assertEqual("GE-Proton", config.compat_runtime)
+        self.assertEqual("", config.compat_runtime_path)
+        self.assertEqual("0", config.compat_game_id)
+        self.assertEqual("auto", config.ui)
+
+        config.compat_runtime = "Wine-GE"
+        config.compat_runtime_path = "/opt/wine"
+        config.compat_game_id = "12345"
+        config.ui = "tui"
+
+        data = json.loads(config_file.read_text(encoding="utf-8"))
+        self.assertEqual(2, data["schema_version"])
+        self.assertEqual("Wine-GE", data["compat_runtime"])
+        self.assertEqual("/opt/wine", data["compat_runtime_path"])
+        self.assertEqual("12345", data["compat_game_id"])
+        self.assertEqual("tui", data["ui"])
+
+    def test_legacy_keys_are_read_but_not_written(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        config_file = directory / "config.json"
+        config_file.write_text(json.dumps({
+            "platform_mode": "linux,windows",
+            "show_windows_games": True,
+            "wine_path": "/legacy/wine",
+            "custom_key": "preserved",
+            "schema_version": 1,
+        }), encoding="utf-8")
+        config = Config(str(config_file))
+        self.assertEqual([Platform.LINUX, Platform.WINDOWS], config.platform_mode)
+        config.save()
+
+        data = json.loads(config_file.read_text(encoding="utf-8"))
+        self.assertEqual(2, data["schema_version"])
+        self.assertEqual("preserved", data["custom_key"])
+        for dropped in ("platform_mode", "show_windows_games"):
+            self.assertNotIn(dropped, data)
+        self.assertEqual("/legacy/wine", data["wine_path"])
+
+    def test_update_values_preserves_unknown_keys(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        config_file = directory / "config.json"
+        config = Config(str(config_file))
+        config.update_values({
+            "future_setting": 42,
+            "platform_mode": "linux",
+            "show_windows_games": False,
+            "schema_version": 1,
+        })
+        data = json.loads(config_file.read_text(encoding="utf-8"))
+        self.assertEqual(42, data["future_setting"])
+        self.assertEqual(2, data["schema_version"])
+        self.assertNotIn("platform_mode", data)
+        self.assertNotIn("show_windows_games", data)
+
+    def test_batch_edit_defers_writes(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        config_file = directory / "config.json"
+        config = Config(str(config_file))
+        config.start_batch_edit()
+        config.lang = "pl"
+        config.compat_runtime = "Wine-GE"
+        self.assertFalse(os.path.isfile(config_file))
+        config.save()
+        data = json.loads(config_file.read_text(encoding="utf-8"))
+        self.assertEqual("pl", data["lang"])
+        self.assertEqual("Wine-GE", data["compat_runtime"])

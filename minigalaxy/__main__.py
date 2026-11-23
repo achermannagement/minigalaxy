@@ -1,4 +1,6 @@
+import sys
+
 from .minigalaxy import main
 
 
-main()
+sys.exit(main())

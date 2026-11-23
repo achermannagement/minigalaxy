@@ -1,16 +1,16 @@
 [project]
 name = "minigalaxy"
 description = "A simple GOG Linux client"
-dynamic= [ "version" ]
+dynamic = ["version"]
 license = "GPL-3.0-only"
-license-files = [ "LICENSE", "THIRD-PARTY-LICENSES.md" ]
+license-files = ["LICENSE", "THIRD-PARTY-LICENSES.md"]
 authors = [
     { name = "Wouter Wijsman", email = "wwijsman@live.nl" }
 ]
 
-keywords=["GOG", "gog", "client", "gaming", "gtk", "Gtk"]
-classifiers=[
-    "Programming Language :: Python :: 3.11",
+keywords = ["GOG", "gog", "client", "gaming", "gtk", "Gtk"]
+classifiers = [
+    "Programming Language :: Python :: 3.15",
     "Environment :: X11 Applications :: GTK",
     "Intended Audience :: End Users/Desktop",
     "Natural Language :: English",
@@ -18,17 +18,24 @@ classifiers=[
     "Topic :: Games/Entertainment"
 ]
 readme = "README.md"
-requires-python = ">= 3.11"
+requires-python = ">=3.15"
 
-# Project uses reStructuredText, so ensure that the docutils get
-# installed or upgraded on the target machine
 dependencies = [
-    "PyGObject>=3.30",
-    "requests"
+    "PyGObject>=3.58",
+    "requests>=2.34,<3",
+    "textual>=7,<8"
+]
+
+[dependency-groups]
+dev = [
+    "build",
+    "coverage",
+    "flake8",
+    "simplejson"
 ]
 
 [build-system]
-requires = ["setuptools"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project.urls]
@@ -41,5 +48,5 @@ documentation = "https://github.com/sharkwouter/minigalaxy/blob/master/README.md
 minigalaxy = "minigalaxy.minigalaxy:main"
 
 [tool.setuptools.package-data]
-"minigalaxy.data" = [ "*.css", "*.reg" ]
-"minigalaxy.ui.data" = [ "*.ui", "*.png" ]
+"minigalaxy.data" = ["*.css", "*.reg"]
+"minigalaxy.ui.data" = ["*.ui", "*.png"]

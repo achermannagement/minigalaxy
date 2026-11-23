@@ -1,0 +1,280 @@
+"""Frontend behaviour tests with stubbed GI objects and no real display."""
+
+import threading
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import MagicMock, patch
+
+from tests.ui.gi_stubs import start_gi_stubs
+
+_stub_repository, _stub_patcher = start_gi_stubs()
+
+from minigalaxy.core.events import (  # noqa: E402
+    Error,
+    EventBus,
+    LibraryLoading,
+    LibraryUpdated,
+    LoginCompleted,
+    LoginRequired,
+    MigrationFinished,
+)
+from minigalaxy.core.frontend import Frontend  # noqa: E402
+from minigalaxy.core.presentation import (  # noqa: E402
+    AuthInfo, AuthStatus, Filters, GameView, StoreSnapshot,
+)
+from minigalaxy.core.state import State  # noqa: E402
+from minigalaxy.ui import browser, download_list, frontend, gametile, preferences, window  # noqa: E402
+from minigalaxy.ui.gtk import Gio  # noqa: E402
+
+
+def tearDownModule():
+    _stub_patcher.stop()
+
+
+def make_application(snapshot=None):
+    application = MagicMock()
+    application.events = EventBus()
+    application.snapshot.return_value = snapshot or StoreSnapshot()
+    application.config = SimpleNamespace(compat_runtime="GE-Proton")
+    application.compatibility = SimpleNamespace(
+        available_runtimes=lambda: [
+            SimpleNamespace(key="GE-Proton", name="GE-Proton (latest)")
+        ]
+    )
+    return application
+
+
+class FrontendTestCase(TestCase):
+    def make_frontend(self, snapshot=None):
+        application = make_application(snapshot)
+        frontend_obj = frontend.GtkFrontend(application=application)
+        self.addCleanup(application.events.close)
+        self.addCleanup(frontend_obj.close)
+        return application, frontend_obj
+
+    def test_frontend_implements_protocol(self):
+        _application, frontend_obj = self.make_frontend()
+        self.assertIsInstance(frontend_obj, Frontend)
+
+    def test_library_event_renders_snapshot(self):
+        application, frontend_obj = self.make_frontend()
+        frontend_obj.window = MagicMock()
+        application.events.publish(LibraryUpdated((1,)))
+        application.events.wait_for_idle()
+        frontend_obj.window.render.assert_called_once_with(application.snapshot.return_value)
+
+    def test_loading_event_uses_status_page(self):
+        application, frontend_obj = self.make_frontend()
+        frontend_obj.window = MagicMock()
+        application.events.publish(LibraryLoading("refresh"))
+        application.events.wait_for_idle()
+        frontend_obj.window.set_loading.assert_called_once_with("refresh")
+        frontend_obj.window.render.assert_not_called()
+
+    def test_error_event_shows_error(self):
+        application, frontend_obj = self.make_frontend()
+        with patch.object(frontend_obj, "show_error") as show_error:
+            application.events.publish(Error("Broken", "details"))
+            application.events.wait_for_idle()
+        show_error.assert_called_once_with("Broken", "details")
+
+    def test_login_required_event_is_informational(self):
+        application, frontend_obj = self.make_frontend()
+        with patch.object(frontend_obj, "request_login", return_value="the-code") as request:
+            application.events.publish(LoginRequired("https://auth.example", "https://app.example"))
+            application.events.wait_for_idle()
+        request.assert_not_called()
+        application.login.assert_not_called()
+
+    def test_login_completed_renders_and_notifies(self):
+        application, frontend_obj = self.make_frontend()
+        frontend_obj.window = MagicMock()
+        with patch.object(frontend_obj, "show_notification") as notify:
+            application.events.publish(LoginCompleted("alice", True))
+            application.events.wait_for_idle()
+        frontend_obj.window.render.assert_called_once_with(application.snapshot.return_value)
+        notify.assert_called_once()
+
+    def test_migration_event_displays_report(self):
+        application, frontend_obj = self.make_frontend()
+        frontend_obj.window = MagicMock()
+        frontend_obj.preferences = MagicMock()
+        with patch.object(frontend, "show_info") as show_info, \
+                patch.object(frontend_obj, "show_notification") as notify:
+            application.events.publish(MigrationFinished(report=None, message="Migrated 2 games"))
+            application.events.wait_for_idle()
+        frontend_obj.window.set_migration_report.assert_called_once_with("Migrated 2 games")
+        frontend_obj.preferences.set_report.assert_called_once_with("Migrated 2 games")
+        self.assertEqual("Migrated 2 games", frontend_obj.migration_report)
+        show_info.assert_called_once()
+        notify.assert_called_once_with("Migrated 2 games")
+
+    def test_closed_frontend_stops_receiving_events(self):
+        application, frontend_obj = self.make_frontend()
+        frontend_obj.window = MagicMock()
+        frontend_obj.close()
+        frontend_obj.window.render.reset_mock()
+        application.events.publish(LibraryUpdated((1,)))
+        application.events.wait_for_idle()
+        frontend_obj.window.render.assert_not_called()
+
+    def test_game_commands_dispatch_to_core(self):
+        application, frontend_obj = self.make_frontend()
+        for action, expected in (
+            ("download", "download_game"),
+            ("install", "install_game"),
+            ("update", "update_game"),
+            ("uninstall", "uninstall_game"),
+            ("launch", "launch_game"),
+        ):
+            with self.subTest(action):
+                getattr(frontend_obj, "_dispatch")(action, game_id=12)
+                getattr(application, expected).assert_called_once_with(12)
+        frontend_obj._dispatch("cancel", game_id=12, download_id="save.tar")
+        application.cancel_download.assert_called_once_with(12, "save.tar")
+
+    def test_setting_commands_dispatch_to_core(self):
+        application, frontend_obj = self.make_frontend()
+        frontend_obj._dispatch("refresh")
+        frontend_obj._dispatch("filters", search="hero", installed_only=True)
+        frontend_obj._dispatch("login")
+        frontend_obj._dispatch("logout")
+        frontend_obj._dispatch("runtime", name="custom", path="/opt/wine")
+        frontend_obj._dispatch("migrate")
+        application.refresh_library.assert_called_once_with()
+        application.set_filters.assert_called_once_with(search="hero", installed_only=True)
+        application.login.assert_called_once_with()
+        application.logout.assert_called_once_with()
+        application.set_compat_runtime.assert_called_once_with("custom", "/opt/wine")
+        application.migrate.assert_called_once_with(dry_run=False)
+
+    def test_notification_and_url_use_gio(self):
+        application, frontend_obj = self.make_frontend()
+        frontend_obj.show_notification("Done")
+        notification = Gio.Notification.new.return_value
+        notification.set_body.assert_called_once_with("Done")
+        frontend_obj.app.send_notification.assert_called_once_with(None, notification)
+        frontend_obj.open_url("https://example.invalid")
+        Gio.AppInfo.launch_default_for_uri.assert_called_once_with("https://example.invalid", None)
+
+    def test_worker_thread_calls_are_marshalled(self):
+        application, frontend_obj = self.make_frontend()
+        errors = []
+
+        def call_from_worker():
+            try:
+                frontend_obj.show_notification("from worker")
+            except Exception as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=call_from_worker)
+        thread.start()
+        thread.join(timeout=5)
+        self.assertFalse(errors, errors)
+        self.assertFalse(thread.is_alive())
+        Gio.Notification.new.return_value.set_body.assert_called_with("from worker")
+
+    def test_window_filters_and_renders_snapshot(self):
+        view = GameView(game_id=7, name="A Game", state=State.INSTALLED)
+        snapshot = StoreSnapshot(
+            games=(view,),
+            filters=Filters(search="a"),
+            auth=AuthInfo(status=AuthStatus.SIGNED_IN, username="alice"),
+        )
+        application, frontend_obj = self.make_frontend(snapshot)
+        dispatch = MagicMock()
+        actions = {key: MagicMock() for key in ("login", "preferences", "about", "quit")}
+        main = window.MainWindow(frontend_obj.app, dispatch, actions)
+        main.render(snapshot)
+        self.assertEqual("alice", main.window_title.set_subtitle.call_args.args[0])
+        self.assertEqual("Log out", main.login_button.set_label.call_args.args[0])
+        self.assertEqual(1, main.library_grid.append.call_count)
+        main.search_entry.get_text.return_value = "hero"
+        main._on_search_changed(main.search_entry)
+        dispatch.assert_called_with("filters", search="hero")
+        main._on_login()
+        actions["login"].assert_called_once_with()
+
+    def test_game_tile_dispatches_actions(self):
+        dispatch = MagicMock()
+        tile = gametile.GameTile(GameView(game_id=7, name="A Game", state=State.INSTALLED), dispatch)
+        self.assertEqual("Launch", tile.main_button.set_label.call_args.args[0])
+        tile._on_main()
+        dispatch.assert_called_with("launch", game_id=7, download_id="")
+        tile._on_secondary()
+        dispatch.assert_called_with("uninstall", game_id=7)
+
+        downloading = gametile.GameTile(
+            GameView(game_id=8, name="Downloading", state=State.DOWNLOADING, progress=42),
+            dispatch,
+        )
+        downloading.set_download_id("installer.exe")
+        downloading._on_main()
+        dispatch.assert_called_with("cancel", game_id=8, download_id="installer.exe")
+        downloading.progress_bar.set_fraction.assert_called_with(0.42)
+
+    def test_download_row_dispatches_cancel(self):
+        dispatch = MagicMock()
+        row = download_list.DownloadRow(
+            frontend_module_download_view(), dispatch
+        )
+        row._on_cancel()
+        dispatch.assert_called_once_with("cancel", game_id=7, download_id="save.tar")
+        row.progress_bar.set_fraction.assert_called_with(0.25)
+
+    def test_login_browser_extracts_code(self):
+        redirect = "https://app.example/callback"
+        self.assertEqual(
+            "abc", browser.LoginBrowser.extract_code(f"{redirect}?code=abc", redirect)
+        )
+        self.assertEqual(
+            "xyz", browser.LoginBrowser.extract_code(f"{redirect}#code=xyz", redirect)
+        )
+        self.assertIsNone(browser.LoginBrowser.extract_code("https://elsewhere/?code=abc", redirect))
+        self.assertIsNone(browser.LoginBrowser.extract_code(redirect, redirect))
+
+    def test_login_browser_navigation_finishes_flow(self):
+        login = browser.LoginBrowser("https://auth.example", "https://app.example/callback")
+        web_view = MagicMock()
+        web_view.get_uri.return_value = "https://app.example/callback?code=ok"
+        loop = MagicMock()
+        loop.is_running.return_value = True
+        login._loop = loop
+        login._on_uri_changed(web_view, None)
+        self.assertEqual("ok", login.code)
+        loop.quit.assert_called_once_with()
+
+    def test_login_browser_popup_uses_related_view(self):
+        login = browser.LoginBrowser("https://auth.example")
+        related = login._on_create(MagicMock())
+        self.assertIsNotNone(related)
+        self.assertEqual(1, len(login._popups))
+
+    def test_preferences_dispatches_runtime_and_filters(self):
+        dispatch = MagicMock()
+        dialog = preferences.PreferencesDialog(
+            dispatch=dispatch,
+            runtimes=[SimpleNamespace(key="GE-Proton", name="GE-Proton")],
+            current_runtime="GE-Proton",
+            filters=Filters(),
+        )
+        dispatch.assert_not_called()
+        dialog._on_runtime_changed()
+        dispatch.assert_called_with("runtime", name="GE-Proton", path="")
+        dialog.runtime_row.get_selected.return_value = 1
+        dialog.path_row.get_text.return_value = "/opt/runtime"
+        dialog._on_path_changed()
+        dispatch.assert_called_with("runtime", name="custom", path="/opt/runtime")
+        dialog.hidden_row.get_active.return_value = True
+        dialog._on_filter_changed()
+        dispatch.assert_called_with("filters", installed_only=False, show_hidden=True)
+        dialog.set_report("Migrated 1 game")
+        self.assertEqual("Migrated 1 game", dialog.report_label.set_label.call_args.args[0])
+
+
+def frontend_module_download_view():
+    from minigalaxy.core.presentation import DownloadView
+
+    return DownloadView(
+        download_id="save.tar", game_id=7, name="A Game", progress=25, state="active"
+    )

@@ -1,0 +1,514 @@
+"""Game lifecycle commands: download, install, update, uninstall and launch."""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+
+from minigalaxy.game import Game, InfoKey
+from minigalaxy.installer.inventory import InstallerInventory
+
+from minigalaxy.core import _compat
+from minigalaxy.core.events import (
+    DownloadProgress, Error, EventBus, GameStateChanged, InstallProgress
+)
+from minigalaxy.core.state import GameState, State
+from minigalaxy.core.store import ApplicationStore
+
+LOGGER = logging.getLogger(__name__)
+
+BUSY_STATES = frozenset({
+    State.QUEUED, State.DOWNLOADING, State.INSTALLING,
+    State.UNINSTALLING, State.UPDATING, State.VERIFYING,
+})
+
+
+def _xdg_path(function_name: str, legacy_name: str) -> Path:
+    try:
+        from minigalaxy import xdg
+        return Path(getattr(xdg, function_name)())
+    except ImportError:
+        from minigalaxy import paths
+        return Path(getattr(paths, legacy_name))
+
+
+def download_root() -> Path:
+    return _xdg_path("download_dir", "DOWNLOAD_DIR")
+
+
+def cache_root() -> Path:
+    return _xdg_path("cache_dir", "CACHE_DIR")
+
+
+def filename_from_url(url: str) -> str:
+    path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
+    return path.rsplit("/", 1)[-1]
+
+
+class GameService:
+    def __init__(self, config, api, download_manager, event_bus: EventBus,
+                 store: ApplicationStore, frontend=None, compatibility=None,
+                 library_service=None) -> None:
+        self.config = config
+        self.api = api
+        self.download_manager = download_manager
+        self.events = event_bus
+        self.store = store
+        self.frontend = frontend
+        self.compatibility = compatibility
+        self.library_service = library_service
+        self._lock = threading.RLock()
+        self._downloads: dict[int, list] = {}
+        self._inventories: dict[int, object] = {}
+        self._finished: dict[int, set[str]] = {}
+        self._verified_files: dict[int, int] = {}
+
+    def transition(self, game_id: int, state: State, *, progress: int | None = None,
+                   message: str = "") -> GameState | None:
+        current = self.store.get_game_state(game_id)
+        if current is None:
+            return None
+        updated = self.store.update_game_state(
+            game_id, state=state,
+            progress=current.progress if progress is None else progress,
+            message=message or current.message,
+        )
+        if updated is not None:
+            self.events.publish(
+                GameStateChanged(game_id, state, progress=updated.progress, dlc_title=message)
+            )
+        return updated
+
+    def set_installable(self, game_id: int, installable: bool) -> None:
+        self.store.update_game_state(game_id, installable=installable)
+
+    def _require_game(self, game_id: int) -> Game:
+        game = self.store.get_game(game_id)
+        if game is None:
+            raise KeyError(f"Unknown game id: {game_id}")
+        return game
+
+    def _state(self, game_id: int) -> GameState:
+        state = self.store.get_game_state(game_id)
+        if state is None:
+            raise KeyError(f"Unknown game id: {game_id}")
+        return state
+
+    def _has_capability(self, method: str) -> bool:
+        return callable(getattr(self.compatibility, method, None))
+
+    def _require_supported(self, game: Game) -> None:
+        if self._has_capability("require_supported"):
+            self.compatibility.require_supported(game)
+
+    def download_game(self, game_id: int, *, update: bool = False,
+                      dlc_title: str = "") -> bool:
+        """Prepare and enqueue all download files for a game or update."""
+        game = self._require_game(game_id)
+        state = self._state(game_id)
+        if state.state in BUSY_STATES:
+            return False
+        try:
+            info = _compat.get_download_info(
+                self.api, game, dlc_title=dlc_title, lang=getattr(self.config, "lang", "en")
+            )
+        except Exception as error:
+            LOGGER.warning("Could not get download info for %s", game.name, exc_info=True)
+            self.events.publish(Error("Download error", str(error), game_id))
+            return False
+        if not info or not info.get("files"):
+            self.events.publish(Error("Download error", "No download link found", game_id))
+            return False
+
+        game.set_install_dir(self.config.install_dir)
+        target_dir = self._download_directory(game, info)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        previous_state = state.state
+        self.store.update_game_state(
+            game_id, predownload_state=previous_state,
+            state=State.UPDATING if update else State.QUEUED,
+        )
+        self.events.publish(
+            GameStateChanged(game_id, State.UPDATING if update else State.QUEUED)
+        )
+
+        prepared = self._create_downloads(game_id, game, info, target_dir, update, dlc_title)
+        if prepared is None:
+            return False
+        inventory, downloads = prepared
+
+        if not self._has_disk_space(game_id, game, inventory):
+            return False
+
+        inventory.save()
+        with self._lock:
+            self._downloads[game_id] = downloads
+            self._inventories[game_id] = inventory
+            self._finished[game_id] = set()
+        self.config.add_ongoing_download(game_id)
+        for download in downloads:
+            self.store.set_download(download)
+        self.download_manager.download(downloads)
+        return True
+
+    def _create_downloads(self, game_id, game, info, target_dir, update, dlc_title):
+        inventory = InstallerInventory()
+        inventory.item_id = game.id
+        inventory.target_platform = info.get("os", getattr(game, "platform", None))
+        download_type = _download_type(update, dlc_title)
+        downloads = []
+        try:
+            for index, file_info in enumerate(info["files"]):
+                url = self.api.get_real_download_link(file_info["downlink"])
+                size_info = self.api.get_download_file_info(file_info["downlink"])
+                destination = target_dir / filename_from_url(url)
+                inventory.set_path_once(str(destination))
+                inventory.add_file(str(destination), size_info)
+                downloads.append(self._make_download(
+                    game_id, game, url, str(destination), download_type, size_info, index,
+                    len(info["files"]),
+                ))
+        except Exception as error:
+            self.events.publish(Error("Download error", str(error), game_id))
+            self._restore_state(game_id)
+            return None
+        return inventory, downloads
+
+    def _has_disk_space(self, game_id, game, inventory) -> bool:
+        try:
+            from minigalaxy.installer import check_diskspace
+            enough_space = check_diskspace(inventory.get_expected_total_size(), game.install_dir)
+        except Exception:
+            LOGGER.warning("Could not check disk space", exc_info=True)
+            enough_space = True
+        if not enough_space:
+            self.events.publish(
+                Error("Download error", "Not enough disk space to install game", game_id)
+            )
+            self.config.remove_ongoing_download(game_id)
+            self._restore_state(game_id)
+        return enough_space
+
+    def _make_download(self, game_id, game, url, destination, download_type, size_info,
+                       index, total):
+        from minigalaxy.download import Download
+
+        download = Download(
+            url=url,
+            save_location=destination,
+            download_type=download_type,
+            expected_size=getattr(size_info, "size", None),
+            game=game,
+        )
+        download.number = index + 1
+        download.out_of_amount = total
+
+        def on_progress(percentage):
+            self.store.set_download(download)
+            self.store.update_game_state(game_id, progress=int(percentage))
+            self.events.publish(
+                DownloadProgress(destination, game_id, int(percentage), "progress")
+            )
+
+        def on_finish(_save_location):
+            self._download_finished(game_id, download)
+
+        def on_cancel():
+            self._download_canceled(game_id, download)
+
+        download.on_progress(on_progress)
+        download.on_finish(on_finish)
+        download.on_cancel(on_cancel)
+        return download
+
+    def _download_directory(self, game: Game, info: dict) -> Path:
+        if getattr(self.config, "keep_installers", False):
+            root = Path(self.config.install_dir) / "installer" / game.get_install_directory_name()
+        else:
+            root = download_root() / game.get_install_directory_name()
+        name = info.get("name", game.name)
+        return root / Game.strip_string(name, to_path=True)
+
+    def _download_finished(self, game_id: int, download) -> None:
+        with self._lock:
+            finished = self._finished.setdefault(game_id, set())
+            finished.add(str(download.save_location))
+            downloads = list(self._downloads.get(game_id, []))
+            inventory = self._inventories.get(game_id)
+        if len(finished) < len(downloads) or not downloads:
+            return
+        self.store.remove_download(download)
+        self.config.remove_ongoing_download(game_id)
+        with self._lock:
+            self._downloads.pop(game_id, None)
+        self.events.publish(DownloadProgress(str(download.save_location), game_id, 100, "completed"))
+        if inventory is not None:
+            update = getattr(download, "download_type", None).name == "GAME_UPDATE"
+            self.install_game(game_id, inventory, update=update)
+
+    def _download_canceled(self, game_id: int, download) -> None:
+        with self._lock:
+            downloads = [d for d in self._downloads.get(game_id, []) if d is not download]
+            self._downloads[game_id] = downloads
+            self._inventories.pop(game_id, None)
+        self.store.remove_download(download)
+        self.events.publish(DownloadProgress(str(download.save_location), game_id, 0, "canceled"))
+        if not downloads:
+            self.config.remove_ongoing_download(game_id)
+            self._restore_state(game_id)
+
+    def _restore_state(self, game_id: int) -> None:
+        state = self._state(game_id)
+        target = state.predownload_state or State.DOWNLOADABLE
+        self.store.update_game_state(game_id, state=target, predownload_state=None, progress=0)
+        self.events.publish(GameStateChanged(game_id, target))
+
+    def cancel_download(self, game_id: int, download_id: str = "") -> bool:
+        game = self._require_game(game_id)
+        with self._lock:
+            downloads = list(self._downloads.get(game_id, []))
+        selected = [d for d in downloads if not download_id or str(d.save_location) == download_id]
+        if not selected:
+            return False
+        if self.frontend is not None and not self.frontend.ask_question(
+            f"Are you sure you want to cancel downloading {game.name}?"
+        ):
+            return False
+        self.config.remove_ongoing_download(game_id)
+        self.download_manager.cancel_download(selected)
+        for download in selected:
+            if not getattr(download, "cancel_reason", None):
+                download.cancel()
+            inventory_file = Path(download.save_location)
+            if inventory_file.is_file() and inventory_file.suffix in (".exe", ".sh"):
+                try:
+                    InstallerInventory.from_file_system(str(inventory_file)).delete_files()
+                except Exception:
+                    LOGGER.warning("Could not clean partial installer", exc_info=True)
+        self.events.publish(GameStateChanged(game_id, self._state(game_id).state))
+        return True
+
+    def install_game(self, game_id: int, inventory=None, *, update: bool = False) -> bool:
+        game = self._require_game(game_id)
+        if inventory is None:
+            inventory = self._inventories.get(game_id)
+        if inventory is None:
+            inventory = self._find_kept_inventory(game)
+        if inventory is None:
+            self.events.publish(
+                Error("Failed to install", "The installer files could not be found", game_id)
+            )
+            return False
+        if not getattr(inventory, "item_id", 0):
+            inventory.item_id = game.id
+            inventory.save()
+        self._require_supported(game)
+        target_state = State.UPDATING if update else State.INSTALLING
+        self.transition(game_id, target_state)
+        self.store.update_game_state(game_id, predownload_state=None, progress=0)
+
+        def on_result(result):
+            self._install_result(game_id, result, update=update)
+
+        if self._has_capability("install"):
+            _compat.call_compat(
+                self.compatibility, "install", game=game, installer_inventory=inventory,
+                result_callback=on_result, config=self.config,
+            )
+        else:
+            from minigalaxy.installer import enqueue_game_install
+            enqueue_game_install(
+                result_callback=on_result, game=game, installer_inventory=inventory,
+                config=self.config,
+            )
+        return True
+
+    def _find_kept_inventory(self, game: Game):
+        keep_dir = Path(self.config.install_dir) / "installer" / game.get_install_directory_name()
+        if not keep_dir.is_dir():
+            return None
+        for candidate in sorted(keep_dir.glob("**/*"), key=lambda p: p.stat().st_mtime):
+            if not candidate.is_file():
+                continue
+            if not os.access(candidate, os.X_OK) and candidate.suffix not in (".exe", ".sh"):
+                continue
+            try:
+                inventory = InstallerInventory.from_file_system(str(candidate))
+            except Exception:
+                continue
+            if inventory.is_complete():
+                return inventory
+        return None
+
+    def _install_result(self, game_id: int, result, *, update: bool = False) -> None:
+        game = self._require_game(game_id)
+        result_type = getattr(getattr(result, "type", None), "name", str(getattr(result, "type", "")))
+        reason = str(getattr(result, "reason", "") or "")
+        if result_type in ("VERIFY_START", "VERIFY_PROGRESS"):
+            if result_type == "VERIFY_START":
+                self._verified_files[game_id] = 0
+            else:
+                self._verified_files[game_id] = self._verified_files.get(game_id, 0) + 1
+            self.transition(game_id, State.VERIFYING, progress=0,
+                            message=reason if result_type == "VERIFY_START" else "")
+            self.events.publish(InstallProgress(game_id, 0, "verify", reason))
+            return
+        if result_type == "INSTALL_START":
+            self.transition(game_id, State.UPDATING if update else State.INSTALLING)
+            self.events.publish(InstallProgress(game_id, 0, "install", reason))
+            return
+        if result_type == "SUCCESS":
+            self.config.remove_ongoing_download(game_id)
+            try:
+                version = _compat.get_version(self.api, game)
+                game.set_info(InfoKey.VERSION, version)
+            except Exception:
+                LOGGER.warning("Could not save installed version", exc_info=True)
+            self._inventories.pop(game_id, None)
+            self.transition(game_id, State.INSTALLED, progress=100)
+            self.events.publish(InstallProgress(game_id, 100, "success", reason))
+            if self.frontend is not None:
+                self.frontend.show_notification(f"Finished installing {game.name}")
+            self.check_for_updates(game_id)
+            return
+        if getattr(result, "installation_terminated", False):
+            self.config.remove_ongoing_download(game_id)
+            self._inventories.pop(game_id, None)
+            self.events.publish(Error(f"Failed to install {game.name}", reason, game_id))
+            self._restore_state(game_id)
+            return
+        self.events.publish(InstallProgress(game_id, 0, result_type.lower(), reason))
+
+    def update_game(self, game_id: int) -> bool:
+        return self.download_game(game_id, update=True)
+
+    def uninstall_game(self, game_id: int) -> bool:
+        game = self._require_game(game_id)
+        if self.frontend is not None and not self.frontend.ask_question(
+            f"Are you sure you want to uninstall {game.name}?"
+        ):
+            return False
+        self._require_supported(game)
+        self.transition(game_id, State.UNINSTALLING)
+        try:
+            if self._has_capability("uninstall"):
+                _compat.call_compat(self.compatibility, "uninstall", game=game)
+            else:
+                from minigalaxy.installer import uninstall_game as legacy_uninstall
+                legacy_uninstall(game)
+        except Exception as error:
+            self.events.publish(Error(f"Failed to uninstall {game.name}", str(error), game_id))
+            self._restore_state(game_id)
+            return False
+        game.install_dir = ""
+        self.transition(game_id, State.DOWNLOADABLE)
+        if self.frontend is not None:
+            self.frontend.show_notification(f"Uninstalled {game.name}")
+        return True
+
+    def launch_game(self, game_id: int) -> bool:
+        game = self._require_game(game_id)
+        try:
+            self._require_supported(game)
+            if self._has_capability("get_launch_commands"):
+                commands = _compat.call_compat(
+                    self.compatibility, "get_launch_commands", game=game
+                ) or []
+            else:
+                from minigalaxy.launcher import get_execute_commands
+                commands = get_execute_commands(game)
+            if not commands:
+                raise RuntimeError(f"No launch command found for {game.name}")
+            command = self._choose_launch_command(game, commands)
+            if self._has_capability("launch"):
+                error = _compat.call_compat(
+                    self.compatibility, "launch", game=game, execute_command=command
+                ) or ""
+            else:
+                from minigalaxy.launcher import start_game
+                error = start_game(game=game, execute_command=command)
+            if error:
+                raise RuntimeError(str(error))
+            return True
+        except Exception as error:
+            self.events.publish(Error(f"Failed to start {game.name}:", str(error), game_id))
+            return False
+
+    def _choose_launch_command(self, game: Game, commands):
+        if len(commands) == 1:
+            return commands[0]
+        preferred = game.get_info(InfoKey.LAST_LAUNCH_OPTION)
+        for command in commands:
+            if str(getattr(command, "name", command)) == preferred:
+                return command
+        return commands[0]
+
+    def check_for_updates(self, game_id: int) -> None:
+        game = self._require_game(game_id)
+        state = self._state(game_id)
+        if not game.is_installed() or not game.id or state.state == State.UPDATING:
+            return
+        try:
+            info = _compat.get_info(self.api, game)
+            titles = tuple(
+                str(dlc.get("title", ""))
+                for dlc in info.get("expanded_dlcs", [])
+                if dlc.get("is_installable") and dlc.get("id") in self._owned_ids()
+            )
+            self.store.update_game_state(game_id, dlc_titles=titles)
+            if game.get_info(InfoKey.CHECK_UPDATES, True):
+                version = _compat.get_version(self.api, game, gameinfo=info)
+                if game.is_update_available(version):
+                    self.transition(game_id, State.UPDATABLE)
+        except Exception:
+            LOGGER.warning("Update check failed for %s", game.name, exc_info=True)
+
+    def _owned_ids(self) -> set[int]:
+        library = self.library_service
+        return getattr(library, "owned_products_ids", set()) if library else set()
+
+    def check_all_updates(self) -> None:
+        for game_id, state in self._all_states():
+            if state.state is State.INSTALLED:
+                self.check_for_updates(game_id)
+
+    def resume_expected_downloads(self) -> None:
+        current = list(getattr(self.config, "current_downloads", []))
+        for game_id in current:
+            if self.store.get_game(game_id) is not None:
+                self.download_game(game_id)
+
+    def _all_states(self):
+        ids = [view.game_id for view in self.store.snapshot().games]
+        return [(game_id, self._state(game_id)) for game_id in ids if self._state(game_id)]
+
+    def set_compat_runtime(self, name: str, path: str = "") -> None:
+        self.config.compat_runtime = name
+        if path:
+            self.config.compat_runtime_path = path
+        if self._has_capability("set_runtime"):
+            _compat.call_compat(
+                self.compatibility, "set_runtime", name=name, path=path
+            )
+
+    def wait_for_idle(self, timeout: float = 30.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._lock:
+                pending = any(self._downloads.values())
+            if not pending:
+                return True
+            time.sleep(0.02)
+        return False
+
+
+def _download_type(update: bool, dlc_title: str):
+    from minigalaxy.download import DownloadType
+
+    if dlc_title:
+        return DownloadType.GAME_DLC
+    return DownloadType.GAME_UPDATE if update else DownloadType.GAME

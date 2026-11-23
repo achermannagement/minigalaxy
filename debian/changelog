@@ -1,3 +1,16 @@
+minigalaxy (2.0.0) unstable; urgency=medium
+
+  * Move to Python 3.15 and a single uv-managed dependency set.
+  * Replace the GTK3 interface with a GTK4/libadwaita frontend using
+    WebKitGTK 6 for login.
+  * Add a Textual terminal frontend for the main library flows.
+  * Introduce a headless core with XDG-aware paths and automatic migration
+    from 1.x.
+  * Run Windows games through UMU, with all games treated as Windows games.
+  * Add a local scripts/check.sh for lint and unit tests.
+
+ -- Wouter Wijsman <wwijsman@live.nl>  Mon, 23 Nov 2026 17:51:23 +1100
+
 minigalaxy (1.4.2) noble; urgency=medium
 
   * Critical bugfix: Use another API to determine game platform support

@@ -8,10 +8,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from requests import Session
 
+from minigalaxy import Platform
+from minigalaxy.config import Config
+from minigalaxy.constants import IGNORE_GAME_IDS
 from minigalaxy.file_info import FileInfo
 from minigalaxy.game import Game
-from minigalaxy.constants import IGNORE_GAME_IDS, Platform
-from minigalaxy.config import Config
 
 
 class NoDownloadLinkFound(BaseException):
@@ -115,61 +116,49 @@ class Api:
             game_list.append(game)
 
     def __filter_games_with_valid_platforms(self, games):
-        """
-        Query the products api in batches of 50 and pull the supported platforms info out of there.
-        This will also assign the resulting product info to the game to cache it for further use by LibraryEntry.
-        """
-        # the additional platform check is only needed for games which are not installed
-        games_with_platform = []
+        """Keep only games which can be installed with a Windows installer through UMU."""
+        visible_games = []
+        games_to_check = []
+
         for game in games:
-            if not game.is_installed():
-                games_with_platform.append(game)
-        games = games_with_platform
-        games_with_platform = []
+            # Installed native Linux games are kept so the library can show them as unsupported;
+            # the compatibility service prevents them from being launched.
+            if game.is_installed():
+                visible_games.append(game)
+            else:
+                games_to_check.append(game)
 
-        while len(games) > 0:
+        while games_to_check:
             chunk = {}
-            for game in games[:50]:
+            for game in games_to_check[:50]:
                 chunk[game.id] = game
-            games = games[50:]
+            games_to_check = games_to_check[50:]
 
-            id_query = ','.join(str(gameid) for gameid in chunk)
+            id_query = ','.join(str(game_id) for game_id in chunk)
             request_url = "{}?expand=downloads,expanded_dlcs&ids={}".format(self.PRODUCTS_API, id_query)
-            # returns a list at the top level
             product_infos = self.__request(request_url)
             if not product_infos or len(product_infos) < len(chunk):
                 logging.warning("The current batch of product infos does not contain all requested games.")
 
-            self.__upate_games_with_platform(games_with_platform, product_infos, chunk)
-        return games_with_platform
+            self.__update_games_with_windows_installer(visible_games, product_infos, chunk)
+        return visible_games
 
-    def __upate_games_with_platform(self, games_with_platform: list, product_infos: list, game_dict: dict):
+    def __update_games_with_windows_installer(self, visible_games: list, product_infos: list, game_dict: dict):
         for product in product_infos:
-            platform = self.__platform_from_product(product)
-            game = game_dict[product.get('id')]
-            if platform:
-                games_with_platform.append(game)
-                game.platform = platform
-                game.product_info = product
+            game = game_dict.get(product.get('id'))
+            if game is None:
+                continue
+            if not self.__has_windows_installer(product):
+                logging.warning("%s has no Windows installer - skip", product.get("title", game.name))
+                continue
+            visible_games.append(game)
+            game.platform = Platform.WINDOWS
+            game.product_info = product
 
-    def __platform_from_product(self, product: dict):
-        """Expects a dictionary in the format provided by 'api.gog.com/products' """
-
-        compat = product.get("content_system_compatibility", {})
-
-        # content_system_compatibility is not correct sometimes,
-        # see Goodbye Eternity for example: https://api.gog.com/products/1424453125?expand=downloads,expanded_dlcs
-        # as a fallback, iterate over the installers and pull the OS info from there
-        for installer in product["downloads"]["installers"]:
-            if 'os' in installer:
-                compat[installer['os']] = True
-        if compat.get(Platform.LINUX, False):
-            return Platform.LINUX
-        if compat.get(Platform.WINDOWS, False):
-            return Platform.WINDOWS
-
-        logging.warning("%s has no platform information - skip", product["title"])
-        return None
+    @staticmethod
+    def __has_windows_installer(product: dict) -> bool:
+        installers = product.get("downloads", {}).get("installers", [])
+        return any(installer.get("os") == Platform.WINDOWS for installer in installers)
 
     def get_owned_products_ids(self):
         if not self.active_token:
@@ -213,8 +202,9 @@ class Api:
             if dlc.get('id', -1) == dlc_id:
                 return dlc
 
-    # This returns a unique download url and a link to the checksum of the download
-    def get_download_info(self, game: Game, operating_system=Platform.LINUX, dlc_installers="", dlc_id="") -> dict:
+    # This returns a unique download url and a link to the checksum of the download.
+    # operating_system is retained for existing callers; only Windows installers are supported.
+    def get_download_info(self, game: Game, operating_system=Platform.WINDOWS, dlc_installers="", dlc_id="") -> dict:
         if dlc_installers:
             installers = dlc_installers
         elif dlc_id:
@@ -223,15 +213,12 @@ class Api:
         else:
             response = self.get_info(game)
             installers = response["downloads"]["installers"]
-        possible_downloads = []
-        for installer in installers:
-            if installer["os"] == operating_system:
-                possible_downloads.append(installer)
+        possible_downloads = [
+            installer for installer in installers
+            if installer["os"] == Platform.WINDOWS
+        ]
         if not possible_downloads:
-            if operating_system == Platform.LINUX:
-                return self.get_download_info(game, Platform.WINDOWS, installers, dlc_id)
-            else:
-                raise NoDownloadLinkFound("Error: {} with id {} couldn't be installed".format(game.name, game.id))
+            raise NoDownloadLinkFound("Error: {} with id {} couldn't be installed".format(game.name, game.id))
 
         download_info = possible_downloads[-1]
         for installer in possible_downloads:
@@ -312,7 +299,7 @@ class Api:
         else:
             installers = gameinfo["downloads"]["installers"]
         for installer in installers:
-            if installer["os"] == game.platform:
+            if installer["os"] == Platform.WINDOWS:
                 version = installer["version"]
                 break
         return version

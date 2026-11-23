@@ -81,13 +81,10 @@ VIEWS = [
 ]
 
 
-# PLATFORM_MODE controls which platforms/icons are visible
-# the order of values defines priority: the first value is used as default for install (when not overridden per game)
+# Legacy UI choice retained until preferences move to the compatibility runtime selector.
+# WINDOWS is the only supported target; Linux values are no longer selectable.
 PLATFORM_MODE = [
-    [Platform.LINUX, _("Linux only")],
-    ["linux,windows", _("Prefer Linux")]
-    # ["windows,linux", _("Prefer Windows")],
-    # [Platform.WINDOWS, _("Windows only")]
+    [Platform.WINDOWS, _("Windows only")]
 ]
 
 # Game IDs to ignore when received by the API

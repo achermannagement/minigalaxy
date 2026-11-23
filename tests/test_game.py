@@ -2,9 +2,14 @@ import unittest
 import os
 from unittest.mock import MagicMock, mock_open, patch
 from minigalaxy.game import Game, InfoKey
+from minigalaxy.paths import CONFIG_GAMES_DIR
 
 
 class TestGame(unittest.TestCase):
+    def test_game_has_no_ui_back_reference(self):
+        game = Game("UI independent game", game_id=1)
+        self.assertFalse(hasattr(game, "library_tile"))
+
     def test_strip_within_comparison(self):
         game1 = Game("!@#$%^&*(){}[]\"'_-<>.,;:")
         game2 = Game("")
@@ -20,18 +25,24 @@ class TestGame(unittest.TestCase):
         larry1_api = Game("Leisure Suit Larry 1 - In the Land of the Lounge Lizards", game_id=1207662033)
         larry1_local_gog = Game("Leisure Suit Larry", install_dir="/home/user/Games/Leisure Suit Larry",
                                 game_id=1207662033)
-        larry1_local_minigalaxy = Game("Leisure Suit Larry",
-                                       install_dir="/home/wouter/Games/Leisure Suit Larry 1 - In the Land of the Lounge Lizards",
-                                       game_id=1207662033)
+        larry1_local_minigalaxy = Game(
+            "Leisure Suit Larry",
+            install_dir="/home/wouter/Games/Leisure Suit Larry 1 - "
+                        "In the Land of the Lounge Lizards",
+            game_id=1207662033,
+        )
 
         self.assertEqual(larry1_local_gog, larry1_local_minigalaxy)
         self.assertEqual(larry1_local_minigalaxy, larry1_api)
         self.assertEqual(larry1_local_gog, larry1_api)
 
         larry2_api = Game("Leisure Suit Larry 2 - Looking For Love (In Several Wrong Places)", game_id=1207662053)
-        larry2_local_minigalaxy = Game("Leisure Suit Larry 2",
-                                       install_dir="/home/user/Games/Leisure Suit Larry 2 - Looking For Love (In Several Wrong Places)",
-                                       game_id=1207662053)
+        larry2_local_minigalaxy = Game(
+            "Leisure Suit Larry 2",
+            install_dir="/home/user/Games/Leisure Suit Larry 2 - "
+                        "Looking For Love (In Several Wrong Places)",
+            game_id=1207662053,
+        )
         larry2_local_gog = Game("Leisure Suit Larry 2", install_dir="/home/user/Games/Leisure Suit Larry 2",
                                 game_id=1207662053)
 
@@ -69,7 +80,10 @@ class TestGame(unittest.TestCase):
     def test3_is_update_available(self):
         game = Game("Version Test game")
         game.load_minigalaxy_info_json = MagicMock()
-        game.load_minigalaxy_info_json.return_value = {'version': "91.8193.16", "dlcs": {"Neverwinter Nights: Wyvern Crown of Cormyr": {"version": "82.8193.20.1"}}}
+        game.load_minigalaxy_info_json.return_value = {
+            'version': "91.8193.16",
+            "dlcs": {"Neverwinter Nights: Wyvern Crown of Cormyr": {"version": "82.8193.20.1"}},
+        }
         expected = True
         observed = game.is_update_available("91.8193.16", dlc_title="Neverwinter Nights: Wyvern Crown of Cormyr")
         self.assertEqual(expected, observed)
@@ -77,7 +91,10 @@ class TestGame(unittest.TestCase):
     def test4_is_update_available(self):
         game = Game("Version Test game")
         game.load_minigalaxy_info_json = MagicMock()
-        game.load_minigalaxy_info_json.return_value = {'version': "91.8193.16", "dlcs": {"Neverwinter Nights: Wyvern Crown of Cormyr": {"version": "82.8193.20.1"}}}
+        game.load_minigalaxy_info_json.return_value = {
+            'version': "91.8193.16",
+            "dlcs": {"Neverwinter Nights: Wyvern Crown of Cormyr": {"version": "82.8193.20.1"}},
+        }
         expected = False
         observed = game.is_update_available("82.8193.20.1", dlc_title="Neverwinter Nights: Wyvern Crown of Cormyr")
         self.assertEqual(expected, observed)
@@ -274,7 +291,9 @@ en-US
         mock_isfile.side_effect = [True]
         game = Game("Game Name Test", install_dir="Test Install Dir")
         game.load_minigalaxy_info_json = MagicMock()
-        game.load_minigalaxy_info_json.return_value = {"dlcs": {"Neverwinter Nights: Wyvern Crown of Cormyr": {"version": "82.8193.20.1"}}}
+        game.load_minigalaxy_info_json.return_value = {
+            "dlcs": {"Neverwinter Nights: Wyvern Crown of Cormyr": {"version": "82.8193.20.1"}},
+        }
         exp = True
         obs = game.is_installed(dlc_title="Neverwinter Nights: Wyvern Crown of Cormyr")
         self.assertEqual(exp, obs)
@@ -284,7 +303,9 @@ en-US
         mock_isfile.side_effect = [True]
         game = Game("Game Name Test", install_dir="Test Install Dir")
         game.load_minigalaxy_info_json = MagicMock()
-        game.load_minigalaxy_info_json.return_value = {"dlcs": {"Neverwinter Nights: Wyvern Crown of Cormyr": {"version": "82.8193.20.1"}}}
+        game.load_minigalaxy_info_json.return_value = {
+            "dlcs": {"Neverwinter Nights: Wyvern Crown of Cormyr": {"version": "82.8193.20.1"}},
+        }
         game.legacy_get_dlc_status = MagicMock()
         game.legacy_get_dlc_status.return_value = "not-installed"
         exp = False
@@ -402,13 +423,13 @@ en-US
 
     def test_get_status_file_path_default(self):
         game = Game(name="Europa Universalis 2")
-        expected = os.path.expanduser("~/.config/minigalaxy/games/Europa Universalis 2.json")
+        expected = os.path.join(CONFIG_GAMES_DIR, "Europa Universalis 2.json")
         observed = game.get_status_file_path()
         self.assertEqual(expected, observed)
 
     def test_get_status_file_path_override_install_dir(self):
         game = Game(name="Europa Universalis 2", install_dir="/home/user/GoG Games//Europa Universalis II")
-        expected = os.path.expanduser("~/.config/minigalaxy/games/Europa Universalis II.json")
+        expected = os.path.join(CONFIG_GAMES_DIR, "Europa Universalis II.json")
         observed = game.get_status_file_path()
         self.assertEqual(expected, observed)
 

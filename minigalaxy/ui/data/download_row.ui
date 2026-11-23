@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface domain="minigalaxy">
+  <requires lib="gtk" version="4.0"/>
+  <object class="GtkBox" id="download_row">
+    <property name="orientation">horizontal</property>
+    <property name="spacing">12</property>
+    <child>
+      <object class="GtkLabel" id="name_label">
+        <property name="xalign">0</property>
+        <property name="hexpand">True</property>
+        <property name="ellipsize">end</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkProgressBar" id="progress_bar">
+        <property name="width-request">180</property>
+        <property name="show-text">True</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkLabel" id="state_label">
+        <property name="xalign">1</property>
+        <style>
+          <class name="dim-label"/>
+        </style>
+      </object>
+    </child>
+    <child>
+      <object class="GtkButton" id="cancel_button">
+        <property name="icon-name">process-stop-symbolic</property>
+        <property name="tooltip-text" translatable="yes">Cancel download</property>
+      </object>
+    </child>
+  </object>
+</interface>

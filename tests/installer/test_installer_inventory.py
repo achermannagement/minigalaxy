@@ -23,7 +23,7 @@ class TestInventory(TestCase):
 
     def setUp(self):
         md5_sum = "5cc68247b61ba31e37e842fd04409d98"
-        installer_name = "beneath_a_steel_sky_en_gog_2_20150.sh"
+        installer_name = "beneath_a_steel_sky_en_gog_2_20150.exe"
         self.test_dir = f"/tmp/minigalaxy-test/{id(self)}"
         self.game = Game("Beneath A Steel Sky", game_id=20150, install_dir="/home/makson/GOG Games/Beneath a Steel Sky")
         self.installer_path = f"{self.test_dir}/download/Beneath a Steel Sky/{installer_name}"
@@ -36,24 +36,24 @@ class TestInventory(TestCase):
 
     def test_as_keep_files_list_include_json(self):
         inventory_files = self.inventory.as_keep_files_list()
-        json_file_name = self.installer_path.replace('.sh', '.json')
+        json_file_name = self.installer_path.replace('.exe', '.json')
 
         self.assertEqual(2, len(inventory_files))
         self.assertIn(json_file_name, inventory_files)
 
     def test_load_save(self):
         self.inventory.item_id = self.game.id
-        self.inventory.target_platform = Platform.LINUX
+        self.inventory.target_platform = Platform.WINDOWS
         self.inventory.save()
 
         expected_json = {
-            "beneath_a_steel_sky_en_gog_2_20150.sh": {
+            "beneath_a_steel_sky_en_gog_2_20150.exe": {
                 "size": 0,
                 "md5": "5cc68247b61ba31e37e842fd04409d98"
             },
             "%META%": {
                 "gogid": 20150,
-                "platform": Platform.LINUX.value,
+                "platform": Platform.WINDOWS.value,
                 "exe": self.installer_path
             }
         }
@@ -65,3 +65,10 @@ class TestInventory(TestCase):
 
         loaded_inventory = InstallerInventory.from_file_system(self.inventory.inventory_file)
         self.assertEqual(self.inventory, loaded_inventory)
+
+    def test_linux_installer_is_not_accepted(self):
+        installer_path = "/tmp/linux_only_setup.sh"
+        inventory = prepare_inventory(installer_path, "md5", 1)
+
+        self.assertIsNone(inventory.target_platform)
+        self.assertIsNone(inventory.installer_executable)

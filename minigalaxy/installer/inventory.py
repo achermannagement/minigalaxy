@@ -31,7 +31,7 @@ class InstallerInventory:
         Helper utility to build an instance of InstallerInventory from files in the same directory
         as the file given with 'installer_executable_path'.
         Expects the following naming convention:
-        - game_installer_version.[exe|sh]
+        - game_installer_version.exe
         - game_installer_version-1.bin
         - game_installer_version-2.bin ...
 
@@ -107,7 +107,7 @@ class InstallerInventory:
             self.load()
 
         # some code to handle old installer inventories and pre-inventory downloaded files
-        # These are only relevant when path doesn't point to a json, but is a sh or exe.
+        # These are only relevant when path doesn't point to a json, but is an exe.
         # When it's a json, it should contain a none-empty file list which the regular getters can handle
         # because saving an empty inventory doesn't make sense at all
         if self.contained_files():
@@ -250,9 +250,7 @@ class InstallerInventory:
         """
         if not files:
             files = self.contained_files()
-        if list(filter(lambda n: n.endswith(".sh"), files)):
-            return Platform.LINUX
-        if list(filter(lambda n: n.endswith(".exe") or n.endswith(".bin"), files)):
+        if any(name.lower().endswith((".exe", ".bin")) for name in files):
             return Platform.WINDOWS
 
         return None
@@ -264,11 +262,11 @@ class InstallerInventory:
         """
         if not files:
             files = self.contained_files()
-        if len(files) == 1:
-            return files[0]  # small performance improvement for sh installers
-        for f in files:
-            if f.endswith(".exe") or f.endswith(".sh"):
-                return f
+        if len(files) == 1 and files[0].lower().endswith(".exe"):
+            return files[0]
+        for file in files:
+            if file.lower().endswith(".exe"):
+                return file
         return None
 
     def __str__(self):

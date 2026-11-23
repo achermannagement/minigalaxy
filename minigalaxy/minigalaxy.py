@@ -1,146 +1,238 @@
 #!/usr/bin/env python3
-import platform
-import sys
-import os
+"""Command line entry point. Frontends are imported only after argument parsing."""
+
+from __future__ import annotations
+
 import argparse
-import shutil
+import contextlib
+import importlib
+import inspect
 import logging
-from os.path import realpath, dirname, normpath
+import os
+import platform
+import shutil
+import signal
+import sys
+import tempfile
+from pathlib import Path
 
 import requests
 
+from minigalaxy.version import VERSION
+
 APPLICATION_NAME = "Minigalaxy"
-SHUTDOWN_DONE = False
+LOGGER = logging.getLogger(__name__)
 
-LAUNCH_PATH = dirname(realpath(__file__))
-if os.path.isdir(os.path.join(LAUNCH_PATH, "../minigalaxy")):
-    SOURCE_PATH = normpath(os.path.join(LAUNCH_PATH, '..'))
-    sys.path.insert(0, SOURCE_PATH)
-    os.chdir(SOURCE_PATH)
-
-from minigalaxy.version import VERSION  # noqa: E402
-from minigalaxy.paths import CONFIG_DIR, CACHE_DIR  # noqa: E402
-
-
-def conf_reset():
-    shutil.rmtree(CONFIG_DIR, ignore_errors=True)
-    shutil.rmtree(CACHE_DIR, ignore_errors=True)
-
-
-def cli_params():
-    parser = argparse.ArgumentParser(description="A simple GOG Linux client")
-
-    parser.add_argument("--reset",
-                        dest="reset", action="store_true",
-                        help="reset the configuration of Minigalaxy")
-    parser.add_argument("-v", "--version",
-                        action="version",
-                        version=VERSION)
-
-    return parser.parse_args()
+FRONTEND_CANDIDATES = {
+    "gtk": (
+        ("minigalaxy.ui.frontend", "GtkFrontend"),
+        ("minigalaxy.ui.gtk_frontend", "GtkFrontend"),
+        ("minigalaxy.ui.gtk", "GtkFrontend"),
+    ),
+    "tui": (
+        ("minigalaxy.tui.app", "TuiFrontend"),
+        ("minigalaxy.tui.app", "MinigalaxyTui"),
+        ("minigalaxy.ui.tui", "TuiFrontend"),
+    ),
+}
 
 
-def show_installer_notification(installer_item):
-    if not installer_item:
-        return
+def cli_params(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="A simple GOG client")
+    parser.add_argument("--ui", choices=("auto", "gtk", "tui"), default="auto",
+                        help="frontend to use (default: auto)")
+    parser.add_argument("--migrate", action="store_true",
+                        help="migrate data from Minigalaxy 1.x")
+    parser.add_argument("--from", dest="from_path", type=Path,
+                        help="legacy root to migrate from")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="show what migration would do without writing")
+    parser.add_argument("--reset", action="store_true",
+                        help="reset the current (2.x) configuration")
+    parser.add_argument("-v", "--version", action="version", version=VERSION)
+    parser.add_argument("command", nargs="?", choices=("migrate",), default=None)
+    args = parser.parse_args(argv)
+    if args.command == "migrate":
+        args.migrate = True
+    return args
 
-    from minigalaxy.ui.gtk import Notify
-    from minigalaxy.translation import _
 
-    message = _("The installation of {} will continue in the background")
-    popup = Notify.Notification.new("Minigalaxy",
-                                    message.format(installer_item.title),
-                                    "dialog-information")
-    popup.show()
+def _path_from_xdg(function: str, legacy: str) -> Path:
+    try:
+        from minigalaxy import xdg
+        return Path(getattr(xdg, function)())
+    except ImportError:
+        from minigalaxy import paths
+        return Path(getattr(paths, legacy))
 
 
-def setup_logging():
-    from minigalaxy.paths import LOG_FILE_PATH, LOG_DIR
+def config_path() -> Path:
+    return _path_from_xdg("config_dir", "CONFIG_DIR") / "config.json"
 
-    if not os.path.exists(LOG_DIR):
-        os.makedirs(LOG_DIR)
 
-    logging_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+def runtime_dir() -> Path:
+    try:
+        from minigalaxy import xdg
+        return Path(xdg.runtime_dir())
+    except ImportError:
+        return Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir())
 
-    log_level = logging.INFO
-    if os.environ.get("MG_DEBUG"):
-        log_level = logging.DEBUG
 
+def setup_logging() -> None:
+    log_file = _path_from_xdg("log_file", "LOG_FILE_PATH")
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    log_level = logging.DEBUG if os.environ.get("MG_DEBUG") else logging.INFO
     logging.basicConfig(
-        filename=LOG_FILE_PATH,
-        filemode="w",
-        level=log_level,
-        format=logging_format,
-        encoding="utf-8",
-        force=True
+        filename=str(log_file), filemode="w", level=log_level,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        encoding="utf-8", force=True,
     )
-
-    # Also log to stdout
-    stdout_handler = logging.StreamHandler(sys.stdout)
-    stdout_handler.setFormatter(logging.Formatter(logging_format))
-    stdout_handler.setLevel(logging.WARNING)
-    logging.getLogger().addHandler(stdout_handler)
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setLevel(logging.WARNING)
+    logging.getLogger().addHandler(handler)
 
 
-def main():
-    cli_args = cli_params()
+def reset_new_layout() -> None:
+    for function, legacy in (
+        ("config_dir", "CONFIG_DIR"),
+        ("state_dir", "CACHE_DIR"),
+        ("cache_dir", "CACHE_DIR"),
+    ):
+        target = _path_from_xdg(function, legacy)
+        if target != Path.home():
+            shutil.rmtree(target, ignore_errors=True)
 
-    if cli_args.reset:
-        conf_reset()
 
+@contextlib.contextmanager
+def single_instance_lock():
+    """Return True when this is the only running instance."""
+    try:
+        import fcntl
+    except ImportError:
+        yield True
+        return
+    directory = runtime_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    handle = (directory / "minigalaxy.lock").open("w")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield True
+    except BlockingIOError:
+        yield False
+    finally:
+        handle.close()
+
+
+def select_frontend_name(ui: str) -> str:
+    if ui != "auto":
+        return ui
+    if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("DISPLAY"):
+        return "gtk"
+    return "tui"
+
+
+def load_frontend(ui: str, application):
+    """Import and construct the selected frontend (never called before parsing)."""
+    name = select_frontend_name(ui)
+    for module_name, class_name in FRONTEND_CANDIDATES[name]:
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:
+            continue
+        frontend_class = getattr(module, class_name, None)
+        if frontend_class is None:
+            continue
+        try:
+            parameters = inspect.signature(frontend_class).parameters
+        except (TypeError, ValueError):
+            parameters = {}
+        if "application" in parameters:
+            return frontend_class(application=application)
+        if "app" in parameters:
+            return frontend_class(app=application)
+        if "config" in parameters:
+            return frontend_class(config=application.config, api=application.api,
+                                  application=application)
+        return frontend_class(application)
+    raise RuntimeError(f"No {name} frontend is available")
+
+
+def run_migration(args: argparse.Namespace):
+    from minigalaxy import migration
+
+    report = migration.migrate(
+        legacy_root=args.from_path, dry_run=args.dry_run
+    )
+    render = getattr(report, "render", None)
+    message = render() if callable(render) else str(report)
+    print(message)
+    return report
+
+
+def maybe_auto_migrate(args: argparse.Namespace) -> None:
+    if args.reset or config_path().is_file():
+        return
+    try:
+        run_migration(argparse.Namespace(from_path=args.from_path, dry_run=args.dry_run))
+    except ImportError:
+        LOGGER.info("Migration module is not available yet")
+    except Exception:
+        LOGGER.warning("Automatic migration failed", exc_info=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = cli_params(argv)
     setup_logging()
 
-    # Disable webkit compositing, ensuring the login screen shows
-    os.environ["WEBKIT_DISABLE_COMPOSITING_MODE"] = "1"
+    if args.reset:
+        reset_new_layout()
+    if args.migrate:
+        run_migration(args)
+        return 0
+    maybe_auto_migrate(args)
 
-    # Disable DMABUF because it causes issues with older Nvidia cards
-    os.environ["WEBKIT_DISABLE_DMABUF_RENDERER"] = "1"
-
-    # Import the gi module after parsing arguments
-    import signal
-    from minigalaxy import installer
-    from minigalaxy.ui.gtk import Gtk
-    from minigalaxy.ui import Window
-    from minigalaxy.config import Config
     from minigalaxy.api import Api
+    from minigalaxy.config import Config
+    from minigalaxy.core import EventBus, MinigalaxyApplication
     from minigalaxy.download_manager import DownloadManager
-    from minigalaxy.css import load_css
 
-    # Start the application
-    load_css()
+    os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+
     config = Config()
     session = requests.Session()
-    session.headers.update({'User-Agent': 'Minigalaxy/{} (Linux {})'.format(VERSION, platform.machine())})
+    session.headers.update({
+        "User-Agent": f"Minigalaxy/{VERSION} (Linux {platform.machine()})"
+    })
     api = Api(config, session)
     download_manager = DownloadManager(session, config)
+    application = MinigalaxyApplication(config, api, download_manager, EventBus())
 
-    window = Window(config, api, download_manager, APPLICATION_NAME)
+    with single_instance_lock() as acquired:
+        if not acquired:
+            print("Minigalaxy is already running")
+            return 1
+        frontend = load_frontend(args.ui, application)
+        application.attach_frontend(frontend)
 
-    def shutdown(*args):
-        global SHUTDOWN_DONE
-        if SHUTDOWN_DONE:
-            return
-        SHUTDOWN_DONE = True
+        def request_shutdown(*_args):
+            try:
+                application.shutdown()
+            finally:
+                frontend.close()
 
-        # perform orderly shutdown and stop of download threads to prevent download being killed at random places
-        download_manager.shutdown()
+        for signal_name in ("SIGINT", "SIGTERM"):
+            with contextlib.suppress(ValueError, AttributeError):
+                signal.signal(getattr(signal, signal_name), request_shutdown)
 
-        # empty installation queue, but don't stop the currently running installation (if any)
-        # so the forked process will resume until the installation is done, then the threads die in an orderly fashion
-        # because the queue is empty
-        if installer.INSTALL_QUEUE:
-            active_item = installer.INSTALL_QUEUE.shutdown()
-            show_installer_notification(active_item)
-
-        # gtk quit
-        Gtk.main_quit(*args)
-
-    signal.signal(signal.SIGINT, shutdown)
-    window.connect("destroy", shutdown)
-
-    window.load_library()
-    Gtk.main()
+        try:
+            application.start()
+            frontend.run()
+        finally:
+            application.shutdown()
+            frontend.close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

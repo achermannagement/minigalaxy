@@ -1,3 +1,11 @@
+**2.0.0**
+- Move to Python 3.15 and a single uv-managed dependency set
+- Replace the GTK3 interface with a GTK4/libadwaita frontend using WebKitGTK 6 for login
+- Add a Textual terminal frontend for the main library flows
+- Introduce a headless core with an XDG-aware paths module and automatic migration from 1.x
+- Run Windows games through UMU, with all games treated as Windows games
+- Add a local scripts/check.sh for lint and unit tests
+
 **1.4.3**
 - Streamline tooltips of game images and update icons (thanks to GB609)
 - Show the url and a button for certificate display in the Login window (thanks to GB609)
