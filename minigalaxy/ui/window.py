@@ -6,7 +6,7 @@ from minigalaxy.core.library import matches_filters
 from minigalaxy.core.presentation import AuthStatus
 from minigalaxy.ui.download_list import DownloadRow
 from minigalaxy.ui.gametile import GameTile
-from minigalaxy.ui.gtk import Adw, load_builder
+from minigalaxy.ui.gtk import Adw, GLib, load_builder
 
 
 class MainWindow:
@@ -14,6 +14,7 @@ class MainWindow:
         self._dispatch = dispatch
         self._actions = actions
         self._updating = False
+        self._search_timer = None
         self.migration_report = ""
 
         builder = load_builder("window.ui")
@@ -44,6 +45,7 @@ class MainWindow:
         self.window.present()
 
     def close(self) -> None:
+        self._cancel_search_timer()
         self.window.close()
 
     def render(self, snapshot) -> None:
@@ -53,8 +55,10 @@ class MainWindow:
         self.login_button.set_label(
             _("Log out") if snapshot.auth.status is AuthStatus.SIGNED_IN else _("Log in")
         )
-        self.search_entry.set_text(snapshot.filters.search)
-        self.installed_toggle.set_active(snapshot.filters.installed_only)
+        if self.search_entry.get_text() != snapshot.filters.search:
+            self.search_entry.set_text(snapshot.filters.search)
+        if self.installed_toggle.get_active() != snapshot.filters.installed_only:
+            self.installed_toggle.set_active(snapshot.filters.installed_only)
         self._updating = False
         self._fill_games(snapshot)
         self._fill_downloads(snapshot)
@@ -105,9 +109,21 @@ class MainWindow:
     def _on_refresh(self, *_args) -> None:
         self._dispatch("refresh")
 
+    def _cancel_search_timer(self) -> None:
+        if self._search_timer is not None:
+            GLib.source_remove(self._search_timer)
+            self._search_timer = None
+
+    def _dispatch_search(self, text: str) -> bool:
+        self._search_timer = None
+        self._dispatch("filters", search=text)
+        return False
+
     def _on_search_changed(self, entry, *_args) -> None:
-        if not self._updating:
-            self._dispatch("filters", search=entry.get_text())
+        if self._updating:
+            return
+        self._cancel_search_timer()
+        self._search_timer = GLib.timeout_add(200, self._dispatch_search, entry.get_text())
 
     def _on_installed_toggled(self, button, *_args) -> None:
         if not self._updating:

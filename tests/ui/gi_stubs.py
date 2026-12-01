@@ -56,6 +56,8 @@ def _repository():
     repository.Gdk.Display.get_default.return_value = None
     repository.GLib = SimpleNamespace(
         idle_add=lambda callback, *args: callback(*args) or 1,
+        timeout_add=lambda _interval, callback, *args: callback(*args) or 1,
+        source_remove=lambda _identifier: None,
         MainLoop=MagicMock(),
     )
     repository.WebKit = SimpleNamespace(WebView=MagicMock())

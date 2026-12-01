@@ -217,6 +217,30 @@ class FrontendTestCase(TestCase):
         main._on_login()
         actions["login"].assert_called_once_with()
 
+    def test_search_changes_are_debounced(self):
+        application, frontend_obj = self.make_frontend()
+        dispatch = MagicMock()
+        actions = {key: MagicMock() for key in ("login", "preferences", "about", "quit")}
+        main = window.MainWindow(frontend_obj.app, dispatch, actions)
+        with patch("minigalaxy.ui.window.GLib") as glib:
+            glib.timeout_add.return_value = 42
+            main._on_search_changed(main.search_entry)
+            main._on_search_changed(main.search_entry)
+            glib.source_remove.assert_called_once_with(42)
+            callback = glib.timeout_add.call_args.args[1]
+            self.assertFalse(callback("hero"))
+        dispatch.assert_called_once_with("filters", search="hero")
+
+    def test_render_keeps_identical_search_text(self):
+        view = GameView(game_id=7, name="A Game", state=State.INSTALLED)
+        snapshot = StoreSnapshot(games=(view,), filters=Filters(search="a"))
+        application, frontend_obj = self.make_frontend(snapshot)
+        main = window.MainWindow(frontend_obj.app, MagicMock(),
+                                 {key: MagicMock() for key in ("login", "preferences", "about", "quit")})
+        main.search_entry.get_text.return_value = "a"
+        main.render(snapshot)
+        main.search_entry.set_text.assert_not_called()
+
     def test_game_tile_dispatches_actions(self):
         dispatch = MagicMock()
         tile = gametile.GameTile(GameView(game_id=7, name="A Game", state=State.INSTALLED), dispatch)

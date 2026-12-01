@@ -27,7 +27,7 @@
 
 # when not in docker, check if docker command exists
 if ! [ -e /mnt/minigalaxy ]; then
-  if ! which docker; then
+  if ! command -v docker; then
     echo "'docker' is required" >&2
     exit 1
   fi
@@ -44,12 +44,22 @@ APPIMAGE_SOURCES="${REPO_ROOT}/appimage-recipe"
 
 # This is a convenience helper for self-bootstrapping the build file in a local environment
 if ! [ -e /mnt/minigalaxy ]; then
-  sudo docker run \
-    --rm --name build-mg \
-    -v "${REPO_ROOT}:/mnt/minigalaxy" \
-    -it quay.io/pypa/manylinux_2_28_x86_64 \
+  # Prefer docker without sudo when the daemon is already reachable
+  if docker info >/dev/null 2>&1; then
+    DOCKER=(docker)
+  else
+    DOCKER=(sudo docker)
+  fi
+
+  # Only allocate a tty when there is one, so this also works from CI
+  DOCKER_FLAGS=(--rm -v "${REPO_ROOT}:/mnt/minigalaxy")
+  if [ -t 0 ]; then DOCKER_FLAGS+=(-i); fi
+  if [ -t 0 ] && [ -t 1 ]; then DOCKER_FLAGS+=(-t); fi
+
+  # 'docker run' propagates the container's exit status, no separate wait needed
+  "${DOCKER[@]}" run "${DOCKER_FLAGS[@]}" \
+    quay.io/pypa/manylinux_2_34_x86_64 \
     "/mnt/minigalaxy/scripts/$(basename "${BASH_SOURCE[0]}")"
-  sudo docker container wait /build-mg
   exit $?
 fi
 
@@ -76,7 +86,11 @@ function download_if_required {
   declare -g "${1%_URL}=${filename}"
 }
 
-yum update -y
+# No 'yum update': the base image is already current, and upgrading packages
+# under the pinned manylinux base makes builds non-reproducible.
+# WebKitGTK 6.0 is not packaged for EL9 (only webkit2gtk3, which provides the
+# WebKit2 4.0 namespace), so no webkit package is requested here. The WebKit 6.0
+# typelib is resolved from the host at runtime, like the rest of the GTK stack.
 yum -y install \
   wget \
   cairo-gobject-devel \
@@ -84,7 +98,6 @@ yum -y install \
   cairo-devel \
   gtk4-devel \
   libadwaita-devel \
-  webkitgtk-6.0-devel \
   python3-gobject
 
 LINUXDEPLOY_URL="https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20250213-2/linuxdeploy-x86_64.AppImage"
@@ -109,6 +122,16 @@ mv python*AppImage python.AppImage
 BASEIMG="$(pwd)/python.AppImage"
 "${BASEIMG}" --appimage-extract
 mv squashfs-root AppDir
+
+# appimage-recipe/AppRun hardcodes the base image's interpreter path. Fail here
+# rather than shipping an AppImage that cannot start.
+RECIPE_PY=$(grep -oE 'opt/python[0-9.]+/bin/python[0-9.]+' "${APPIMAGE_SOURCES}/AppRun" | head -1)
+if ! [ -x "AppDir/${RECIPE_PY}" ]; then
+  echo "ERROR: appimage-recipe/AppRun expects '${RECIPE_PY}', not provided by this base image." >&2
+  echo "Interpreters available in the base image:" >&2
+  ls -d AppDir/opt/python*/ >&2 || true
+  exit 1
+fi
 
 ### Build and install MG + deps
 
@@ -154,11 +177,43 @@ X-AppImage-Arch=x86_64" \
 rm AppDir/python* AppDir/Python* || true
 
 # Final step: Package it up again
+# The base python image bundles its own copies of several libraries that the
+# host's GTK4 / libadwaita / WebKit 6.0 stack also loads. Because AppRun puts
+# usr/lib on LD_LIBRARY_PATH, those older copies shadow the host's, and the host
+# libraries then resolve against a soname that is too old. Observed failures:
+#   libgobject (host) vs bundled libglib  -> undefined symbol: g_dir_unref
+#   libgtk-4   (host) vs bundled libpng   -> undefined symbol: png_get_cICP
+# The GTK stack comes from the host anyway (EL9 packages no WebKitGTK 6.0), so
+# drop these from the bundle and let the host supply one consistent set.
+HOST_SHARED_LIBS=(
+  'libglib-2.0.so*'
+  'libgobject-2.0.so*'
+  'libgio-2.0.so*'
+  'libgmodule-2.0.so*'
+  'libgirepository-1.0.so*'
+  'libpng16.so*'
+  'libxml2.so*'
+  'libffi.so*'
+  'libgraphite2.so*'
+  'libbrotli*.so*'
+  'libpcre.so*'
+)
+EXCLUDE_ARGS=()
+for pattern in "${HOST_SHARED_LIBS[@]}"; do
+  EXCLUDE_ARGS+=(--exclude-library "${pattern}")
+  rm -f AppDir/usr/lib/${pattern}
+done
+
 # need to extract the AppImage in docker - fuse doesnt work there for various reasons
 "${LINUXDEPLOY}" --appimage-extract-and-run \
   --appdir AppDir \
+  "${EXCLUDE_ARGS[@]}" \
   --desktop-file "AppDir/${dfile}" \
   --icon-file "${REPO_ROOT}/data/icons/128x128/io.github.sharkwouter.Minigalaxy.png" \
   --output appimage
 
 mv Minigalaxy*AppImage "${OUTPUT_DIR}/"
+
+# The container runs as root and would otherwise leave root-owned files in the
+# bind-mounted repo, which the host user cannot remove without sudo.
+chown -R "$(stat -c '%u:%g' /mnt/minigalaxy)" "${WORK_DIR}"

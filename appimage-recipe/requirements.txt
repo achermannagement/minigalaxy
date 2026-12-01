@@ -1,4 +1,10 @@
 # Pinned runtime dependencies mirroring uv.lock; regenerate after changing pyproject.toml.
+#
+# PyGObject is capped at 3.50.2 for the AppImage build. 3.52 and newer require
+# girepository-2.0, which first shipped in glib 2.80; the newest available
+# manylinux base (2_34, AlmaLinux 9) provides glib 2.68. Raise this only once a
+# manylinux image with glib >= 2.80 exists, otherwise the build fails at
+# meson: "Dependency 'girepository-2.0' is required but not found".
 certifi==2026.11.20
 charset-normalizer==3.5.3
 idna==3.20
@@ -9,7 +15,7 @@ mdurl==0.1.2
 platformdirs==4.14.8
 pycairo==1.29.2
 pygments==2.21.0
-PyGObject==3.58.1
+PyGObject==3.50.2
 requests==2.34.2
 rich==15.0.0
 textual==7.5.0

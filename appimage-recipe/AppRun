@@ -3,6 +3,7 @@
 # This file is a slight modification of python.AppImage/usr/bin/python3.15
 # 1. Fixed an issue related to how 'self' is calculated (make it not care about whether its a link)
 # 2. Added LD_LIBRARY_PATH
+# 3. Dropped the Tcl/Tk exports, minigalaxy does not use tkinter
 
 # If running from an extracted image, then export ARGV0 and APPDIR
 if [ -z "${APPIMAGE}" ]; then
@@ -15,16 +16,14 @@ fi
 # Resolve the calling command (preserving symbolic links).
 export APPIMAGE_COMMAND=$(command -v -- "$ARGV0")
 
-# Export TCl/Tk
-export TCL_LIBRARY="${APPDIR}/usr/share/tcltk/tcl8.6"
-export TK_LIBRARY="${APPDIR}/usr/share/tcltk/tk8.6"
-export TKPATH="${TK_LIBRARY}"
-
-# Export SSL certificate
+# Export SSL certificate bundle, used by requests
 export SSL_CERT_FILE="${APPDIR}/opt/_internal/certs.pem"
 
+export LD_LIBRARY_PATH="${APPDIR}/usr/lib:${LD_LIBRARY_PATH}"
+
+# Keep in sync with the base image built by scripts/make-appimage.sh, which
+# verifies this path exists before packaging.
+PYTHON="${APPDIR}/opt/python3.15/bin/python3.15"
+
 # Call Python
-
-export LD_LIBRARY_PATH=${APPDIR}/usr/lib:${LD_LIBRARY_PATH}
-"$APPDIR/opt/python3.15/bin/python3.15" -I -m minigalaxy "$@"
-
+exec "${PYTHON}" -I -m minigalaxy "$@"
