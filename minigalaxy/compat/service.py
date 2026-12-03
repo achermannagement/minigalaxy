@@ -1,4 +1,5 @@
 from importlib.resources import as_file
+from pathlib import Path
 
 from minigalaxy.compat.model import CompatError, CompatContext, CompatRuntime
 from minigalaxy.compat.runtime import (
@@ -83,7 +84,12 @@ class CompatibilityService:
         return self.runner.popen(command, cwd=cwd)
 
     def is_supported(self, game) -> bool:
-        return self._info_value(game, COMPAT_INFO_KEY).lower() != "unsupported"
+        if self._info_value(game, COMPAT_INFO_KEY) != "unsupported":
+            return True
+        # Migration flags the install that existed at migration time. Once the
+        # game is removed or reinstalled with a Windows installer, that flag is
+        # stale and must not block installing or launching the game again.
+        return not self._has_native_linux_install(getattr(game, "install_dir", ""))
 
     def require_supported(self, game) -> None:
         if not self.is_supported(game):
@@ -91,6 +97,17 @@ class CompatibilityService:
                 f"{getattr(game, 'name', 'This game')} is an unsupported native Linux install. Reinstall it "
                 "with the Windows installer to run it through UMU."
             )
+
+    @staticmethod
+    def _has_native_linux_install(install_dir) -> bool:
+        if not install_dir:
+            return False
+        path = Path(str(install_dir))
+        if not path.is_dir():
+            return False
+        if (path / "unins000.exe").is_file():
+            return False
+        return not any(path.glob("goggame-*.info"))
 
     @staticmethod
     def _info_value(game, key: str) -> str:

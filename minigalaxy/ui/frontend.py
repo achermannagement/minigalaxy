@@ -42,6 +42,9 @@ GAME_COMMANDS = {
     "launch": "launch_game",
     "cancel": "cancel_download",
 }
+# Events that only change renderable state. They arrive in bursts, so they are
+# coalesced into a single render instead of one full re-render per event.
+STATE_EVENTS = (LibraryUpdated, GameStateChanged, DownloadProgress, InstallProgress)
 
 
 class GtkFrontend:
@@ -59,6 +62,9 @@ class GtkFrontend:
         self._subscriptions = []
         self._main_thread = threading.current_thread()
         self._snapshot = application.snapshot()
+        self._render_scheduled = False
+        self._state_dirty = False
+        self._loading_reason = None
 
         Adw.init()
         load_css()
@@ -171,7 +177,6 @@ class GtkFrontend:
             "quit": self.app.quit,
         }
         self.window = MainWindow(self.app, self._dispatch, actions)
-        self.window.render(self._snapshot)
         self.window.present()
         self.render()
 
@@ -201,8 +206,36 @@ class GtkFrontend:
         show_about(parent)
 
     def _on_event(self, event) -> None:
-        if not self._closed:
-            GLib.idle_add(self._handle_event, event)
+        if self._closed:
+            return
+        if isinstance(event, LibraryLoading):
+            self._loading_reason = event.reason
+            self._schedule_render()
+            return
+        if isinstance(event, STATE_EVENTS):
+            self._state_dirty = True
+            self._schedule_render()
+            return
+        GLib.idle_add(self._handle_event, event)
+
+    def _schedule_render(self) -> None:
+        if self._render_scheduled:
+            return
+        self._render_scheduled = True
+        GLib.idle_add(self._flush_render)
+
+    def _flush_render(self) -> bool:
+        """Render at most once per main-loop turn, however many events arrived."""
+        self._render_scheduled = False
+        if self._closed:
+            return False
+        reason, self._loading_reason = self._loading_reason, None
+        dirty, self._state_dirty = self._state_dirty, False
+        if dirty:
+            self.render()
+        elif reason is not None and self.window is not None:
+            self.window.set_loading(reason)
+        return False
 
     def _handle_event(self, event) -> None:
         # LoginRequired is informational: the core prompts through request_login().
@@ -224,9 +257,6 @@ class GtkFrontend:
                 self.preferences.set_report(event.message)
             show_info(self.window.window if self.window else None, _("Migration report"), event.message)
             self.show_notification(event.message)
-            return
-        if isinstance(event, LibraryLoading) and self.window is not None:
-            self.window.set_loading(event.reason)
             return
         self.render()
 

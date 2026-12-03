@@ -66,6 +66,8 @@ def install_game(
     logging.info("Installing %d: %s (%s)", installer_inventory.item_id, game.name, installer)
 
     try:
+        if not getattr(installer_inventory, "is_windows_installer", False):
+            raise InstallException(_("Only Windows installers can be installed through UMU."))
         verify_installer_integrity(game, installer_inventory, progress_callback)
 
         progress_callback(InstallResultType.INSTALL_START, game.name)
@@ -84,10 +86,11 @@ def install_game(
         fail_on_error(remove_installer(game, installer, install_dir,
                                        keep_installers, installer_inventory))
 
-    except InstallException as error:
-        error_message = error.message
+    except InstallException as exception:
+        error = exception
+        error_message = exception.message
         # delete invalid files
-        if error.fail_type == InstallResultType.CHECKSUM_ERROR:
+        if exception.fail_type == InstallResultType.CHECKSUM_ERROR:
             installer_inventory.delete_invalid_files()
 
     except Exception as exception:
@@ -222,15 +225,16 @@ def finalize_install(game: Game) -> str:
 
 
 def copy_thumbnail(game: Game) -> str:
-    error_message = ""
+    """Copy cached artwork into the game directory; artwork is optional."""
     new_thumbnail_path = os.path.join(game.install_dir, "thumbnail.jpg")
-    if not os.path.isfile(new_thumbnail_path):
-        try:
-            shutil.copyfile(os.path.join(xdg.cache_dir(), "thumbnails", f"{game.id}.jpg"),
-                            new_thumbnail_path)
-        except Exception as error:
-            error_message = error
-    return error_message
+    if os.path.isfile(new_thumbnail_path):
+        return ""
+    try:
+        shutil.copyfile(os.path.join(xdg.cache_dir(), "thumbnails", f"{game.id}.jpg"),
+                        new_thumbnail_path)
+    except OSError:
+        logging.warning("No cached thumbnail available for %s", game.name, exc_info=True)
+    return ""
 
 
 def get_exec_line(game: Game) -> str:

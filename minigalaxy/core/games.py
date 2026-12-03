@@ -9,6 +9,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from minigalaxy import Platform
 from minigalaxy.game import Game, InfoKey
 from minigalaxy.installer.inventory import InstallerInventory
 
@@ -54,9 +55,9 @@ def _complete_kept_inventory(keep_dir: Path):
             continue
         try:
             inventory = InstallerInventory.from_file_system(str(candidate))
-            if str(getattr(inventory, "target_platform", "")).lower() == "linux":
-                continue
         except Exception:
+            continue
+        if not inventory.is_windows_installer:
             continue
         if inventory.is_complete():
             return inventory
@@ -177,7 +178,7 @@ class GameService:
     def _create_downloads(self, game_id, game, info, target_dir, update, dlc_title):
         inventory = InstallerInventory()
         inventory.item_id = game.id
-        inventory.target_platform = info.get("os", getattr(game, "platform", None))
+        inventory.target_platform = Platform.WINDOWS
         download_type = _download_type(update, dlc_title)
         downloads = []
         try:
@@ -313,6 +314,7 @@ class GameService:
 
     def install_game(self, game_id: int, inventory=None, *, update: bool = False) -> bool:
         game = self._require_game(game_id)
+        game.set_install_dir(self.config.install_dir)
         if inventory is None:
             inventory = self._inventories.get(game_id)
         if inventory is None:
@@ -322,10 +324,14 @@ class GameService:
                 Error("Failed to install", "The installer files could not be found", game_id)
             )
             return False
+        if not getattr(inventory, "is_windows_installer", False):
+            self.events.publish(
+                Error("Failed to install", "Only Windows installers can be installed through UMU", game_id)
+            )
+            return False
         if not getattr(inventory, "item_id", 0):
             inventory.item_id = game.id
             inventory.save()
-        self._require_supported(game)
         target_state = State.UPDATING if update else State.INSTALLING
         self.transition(game_id, target_state)
         self.store.update_game_state(game_id, predownload_state=None, progress=0)
@@ -387,6 +393,8 @@ class GameService:
             return
         if result_type == "SUCCESS":
             self.config.remove_ongoing_download(game_id)
+            if game.get_info(InfoKey.COMPAT):
+                game.set_info(InfoKey.COMPAT, None)
             try:
                 version = _compat.get_version(self.api, game)
                 game.set_info(InfoKey.VERSION, version)

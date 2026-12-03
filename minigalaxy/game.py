@@ -14,6 +14,7 @@ class InfoKey(str, Enum):
 
     CHECK_UPDATES = "check_for_updates"
     COMMAND = "command"
+    COMPAT = "compat"
     CUSTOM_WINE = "custom_wine"
     HIDE_GAME = "hide_game"
     MANGOHUD = "use_mangohud"

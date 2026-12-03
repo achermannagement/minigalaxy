@@ -171,11 +171,23 @@ class LauncherCompatibilityTest(TestCase):
 
     def test_unsupported_install_is_never_launched(self):
         service = self._service()
-        game = FakeGame(info={"compat": "unsupported"})
+        (self.game_dir / "start.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        game = self._game(info={"compat": "unsupported"})
         with mock.patch("minigalaxy.launcher.get_compat_service", return_value=service), \
                 mock.patch("subprocess.Popen") as mock_popen:
             self.assertIn("unsupported native Linux install", launcher.start_game(game, LaunchCommand("x", ["x"])))
             mock_popen.assert_not_called()
+
+    def test_removed_native_install_is_no_longer_blocked(self):
+        service = self._service()
+        game = FakeGame(game_id=123, install_dir=self.root / "missing", info={"compat": "unsupported"})
+        self.assertTrue(service.is_supported(game))
+
+    def test_windows_install_replaces_native_flag(self):
+        service = self._service()
+        (self.game_dir / "unins000.exe").write_text("", encoding="utf-8")
+        game = self._game(info={"compat": "unsupported"})
+        self.assertTrue(service.is_supported(game))
 
     def test_config_and_regedit_tools_go_through_umu(self):
         game = self._game()

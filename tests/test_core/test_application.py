@@ -1,9 +1,11 @@
+import json
 import tempfile
 import types
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from minigalaxy import Platform
 from minigalaxy.core import EventBus, MinigalaxyApplication
 from minigalaxy.core.events import (
     DownloadProgress, Error, GameStateChanged, InstallProgress,
@@ -13,6 +15,7 @@ from minigalaxy.core.presentation import AuthStatus
 from minigalaxy.core.state import State
 from minigalaxy.file_info import FileInfo
 from minigalaxy.game import Game
+from minigalaxy.installer.inventory import InstallerInventory
 from minigalaxy.installer.model import InstallResult, InstallResultType
 
 
@@ -249,6 +252,38 @@ class TestApplicationCommands(unittest.TestCase):
         self.assertEqual([(1, "launch-command")], self.compat.launched)
         self._wait_for_events()
         self.assertIn(InstallProgress, [type(e) for e in self.events])
+
+    def _windows_inventory(self):
+        inventory = InstallerInventory()
+        inventory.item_id = 1
+        inventory.target_platform = Platform.WINDOWS
+        inventory.installer_executable = str(self.root / "setup_alpha.exe")
+        return inventory
+
+    def test_install_clears_stale_native_linux_flag(self):
+        self.app.library.refresh()
+        game = self.api.game
+        Path(game.status_file_path).write_text(json.dumps({"compat": "unsupported"}), encoding="utf-8")
+
+        self.assertTrue(self.app.games.install_game(1, self._windows_inventory()))
+
+        self.assertEqual([1], self.compat.installed)
+        self.assertNotIn("compat", json.loads(Path(game.status_file_path).read_text(encoding="utf-8")))
+        self.assertEqual(str(self.root / "games" / "Alpha"), game.install_dir)
+        view = next(v for v in self.app.snapshot().games if v.game_id == 1)
+        self.assertEqual(State.INSTALLED, view.state)
+
+    def test_install_refuses_non_windows_inventory(self):
+        self.app.library.refresh()
+        inventory = self._windows_inventory()
+        inventory.target_platform = Platform.LINUX
+        inventory.installer_executable = str(self.root / "setup_alpha.sh")
+
+        self.assertFalse(self.app.games.install_game(1, inventory))
+
+        self.assertEqual([], self.compat.installed)
+        view = next(v for v in self.app.snapshot().games if v.game_id == 1)
+        self.assertEqual(State.DOWNLOADABLE, view.state)
 
     def test_cancel_download_restores_state(self):
         self.downloads.auto_finish = False

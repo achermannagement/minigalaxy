@@ -203,8 +203,8 @@ class Api:
                 return dlc
 
     # This returns a unique download url and a link to the checksum of the download.
-    # operating_system is retained for existing callers; only Windows installers are supported.
-    def get_download_info(self, game: Game, operating_system=Platform.WINDOWS, dlc_installers="", dlc_id="") -> dict:
+    # Only Windows installers are ever selected; other platforms are not supported.
+    def get_download_info(self, game: Game, dlc_installers="", dlc_id="") -> dict:
         if dlc_installers:
             installers = dlc_installers
         elif dlc_id:

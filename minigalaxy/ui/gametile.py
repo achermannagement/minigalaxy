@@ -37,6 +37,7 @@ class GameTile:
         self._game_id = view.game_id
         self._download_id = ""
         self._main_action = ""
+        self.view = None
         builder = load_builder("gametile.ui")
         self.widget = builder.get_object("tile")
         self.name_label = builder.get_object("name_label")
@@ -53,6 +54,7 @@ class GameTile:
         self._download_id = download_id
 
     def render(self, view) -> None:
+        self.view = view
         self._game_id = view.game_id
         self.name_label.set_label(view.name)
         self.state_label.set_label(view.message or _LABELS.get(view.state, view.state.name))

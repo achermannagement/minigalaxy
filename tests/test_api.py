@@ -93,6 +93,14 @@ class TestApiGog(TestCase):
         with self.assertRaises(NoDownloadLinkFound):
             self.api.get_download_info(Game("Linux Only"))
 
+    def test_get_download_info_ignores_game_platform(self):
+        self.config.lang = "en"
+        self.api.get_info = MagicMock(return_value=create_game_info())
+
+        download = self.api.get_download_info(Game("Test Game", platform=Platform.LINUX))
+
+        self.assertEqual("windows-en", download["id"])
+
     def test_get_download_info_dlc(self):
         self.config.lang = "en"
         installers = create_game_info()["downloads"]["installers"]

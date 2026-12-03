@@ -10,8 +10,11 @@ from tests.ui.gi_stubs import start_gi_stubs
 _stub_repository, _stub_patcher = start_gi_stubs()
 
 from minigalaxy.core.events import (  # noqa: E402
+    DownloadProgress,
     Error,
     EventBus,
+    GameStateChanged,
+    InstallProgress,
     LibraryLoading,
     LibraryUpdated,
     LoginCompleted,
@@ -92,6 +95,36 @@ class FrontendTestCase(TestCase):
         application.events.wait_for_idle()
         frontend_obj.window.set_loading.assert_called_once_with("refresh")
         frontend_obj.window.render.assert_not_called()
+
+    def test_state_event_burst_renders_once(self):
+        application, frontend_obj = self.make_frontend()
+        frontend_obj.window = MagicMock()
+        scheduled = []
+        with patch("minigalaxy.ui.frontend.GLib") as glib:
+            glib.idle_add.side_effect = lambda callback, *args: scheduled.append(callback)
+            for _ in range(8):
+                application.events.publish(LibraryUpdated((1,)))
+                application.events.publish(GameStateChanged(1, State.DOWNLOADABLE))
+                application.events.publish(DownloadProgress("save.tar", 1, 5, "progress"))
+                application.events.publish(InstallProgress(1, 5, "install"))
+            application.events.wait_for_idle()
+        self.assertEqual(1, len(scheduled), "state events must collapse into one render")
+        scheduled[0]()
+        frontend_obj.window.render.assert_called_once_with(application.snapshot.return_value)
+
+    def test_loading_then_state_event_renders_instead_of_status_page(self):
+        application, frontend_obj = self.make_frontend()
+        frontend_obj.window = MagicMock()
+        scheduled = []
+        with patch("minigalaxy.ui.frontend.GLib") as glib:
+            glib.idle_add.side_effect = lambda callback, *args: scheduled.append(callback)
+            application.events.publish(LibraryLoading("refresh"))
+            application.events.publish(LibraryUpdated((1,)))
+            application.events.wait_for_idle()
+        self.assertEqual(1, len(scheduled))
+        scheduled[0]()
+        frontend_obj.window.render.assert_called_once()
+        frontend_obj.window.set_loading.assert_not_called()
 
     def test_error_event_shows_error(self):
         application, frontend_obj = self.make_frontend()
@@ -210,7 +243,7 @@ class FrontendTestCase(TestCase):
         main.render(snapshot)
         self.assertEqual("alice", main.window_title.set_subtitle.call_args.args[0])
         self.assertEqual("Log out", main.login_button.set_label.call_args.args[0])
-        self.assertEqual(1, main.library_grid.append.call_count)
+        self.assertEqual(1, main.library_grid.insert.call_count)
         main.search_entry.get_text.return_value = "hero"
         main._on_search_changed(main.search_entry)
         dispatch.assert_called_with("filters", search="hero")
@@ -240,6 +273,69 @@ class FrontendTestCase(TestCase):
         main.search_entry.get_text.return_value = "a"
         main.render(snapshot)
         main.search_entry.set_text.assert_not_called()
+
+    def test_unchanged_tiles_are_not_rerendered(self):
+        application, frontend_obj = self.make_frontend()
+        main = window.MainWindow(frontend_obj.app, MagicMock(),
+                                 {key: MagicMock() for key in ("login", "preferences", "about", "quit")})
+        snapshot = StoreSnapshot(games=(GameView(game_id=7, name="A Game", state=State.INSTALLED),))
+        main.render(snapshot)
+        tile = main._tiles[7]
+        tile.main_button.set_label.reset_mock()
+        main.render(snapshot)
+        tile.main_button.set_label.assert_not_called()
+
+    def test_render_updates_existing_tiles_instead_of_rebuilding(self):
+        application, frontend_obj = self.make_frontend()
+        main = window.MainWindow(frontend_obj.app, MagicMock(),
+                                 {key: MagicMock() for key in ("login", "preferences", "about", "quit")})
+        main.render(StoreSnapshot(games=(GameView(game_id=7, name="A Game", state=State.INSTALLED),)))
+        tile = main._tiles[7]
+        self.assertEqual(1, main.library_grid.insert.call_count)
+
+        main.render(StoreSnapshot(games=(GameView(game_id=7, name="A Game", state=State.UPDATABLE),)))
+        main.render(StoreSnapshot(games=(GameView(game_id=7, name="A Game", state=State.UPDATABLE),)))
+        self.assertEqual(1, main.library_grid.insert.call_count, "unchanged games must not be rebuilt")
+        main.library_grid.remove.assert_not_called()
+        self.assertIs(tile, main._tiles[7])
+        self.assertEqual("Update", tile.main_button.set_label.call_args.args[0])
+
+    def test_render_removes_tiles_that_left_the_library(self):
+        application, frontend_obj = self.make_frontend()
+        main = window.MainWindow(frontend_obj.app, MagicMock(),
+                                 {key: MagicMock() for key in ("login", "preferences", "about", "quit")})
+        main.render(StoreSnapshot(games=(GameView(game_id=7, name="A Game", state=State.INSTALLED),)))
+        tile = main._tiles[7]
+        main.render(StoreSnapshot(games=()))
+        main.library_grid.remove.assert_called_once_with(tile.widget)
+        self.assertNotIn(7, main._tiles)
+
+    def test_render_inserts_new_tiles_at_their_sorted_position(self):
+        application, frontend_obj = self.make_frontend()
+        main = window.MainWindow(frontend_obj.app, MagicMock(),
+                                 {key: MagicMock() for key in ("login", "preferences", "about", "quit")})
+        first = GameView(game_id=1, name="B Game", state=State.DOWNLOADABLE)
+        main.render(StoreSnapshot(games=(first,)))
+        later = GameView(game_id=2, name="A Game", state=State.DOWNLOADABLE)
+        main.render(StoreSnapshot(games=(later, first)))
+        positions = [call.args[1] for call in main.library_grid.insert.call_args_list]
+        self.assertEqual(2, len(positions), "only the newly discovered game is inserted")
+        self.assertEqual(0, positions[-1], "A Game sorts before B Game, so it goes to index 0")
+
+    def test_render_updates_download_rows_in_place(self):
+        application, frontend_obj = self.make_frontend()
+        main = window.MainWindow(frontend_obj.app, MagicMock(),
+                                 {key: MagicMock() for key in ("login", "preferences", "about", "quit")})
+        view = frontend_module_download_view()
+        main.render(StoreSnapshot(downloads=(view,)))
+        row = main._download_rows["save.tar"]
+        self.assertEqual(1, main.download_list.append.call_count)
+        main.render(StoreSnapshot(downloads=(
+            frontend_module_download_view(progress=80),
+        )))
+        self.assertEqual(1, main.download_list.append.call_count)
+        self.assertIs(row, main._download_rows["save.tar"])
+        row.progress_bar.set_fraction.assert_called_with(0.8)
 
     def test_game_tile_dispatches_actions(self):
         dispatch = MagicMock()
@@ -318,9 +414,9 @@ class FrontendTestCase(TestCase):
         self.assertEqual("Migrated 1 game", dialog.report_label.set_label.call_args.args[0])
 
 
-def frontend_module_download_view():
+def frontend_module_download_view(progress=25):
     from minigalaxy.core.presentation import DownloadView
 
     return DownloadView(
-        download_id="save.tar", game_id=7, name="A Game", progress=25, state="active"
+        download_id="save.tar", game_id=7, name="A Game", progress=progress, state="active"
     )

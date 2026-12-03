@@ -4,9 +4,11 @@ from pathlib import Path
 from unittest import TestCase, mock
 from unittest.mock import MagicMock
 
+from minigalaxy import Platform
 from minigalaxy.compat import CompatibilityService
 from minigalaxy.game import Game
 from minigalaxy.installer import core as installer
+from minigalaxy.installer.inventory import InstallerInventory
 from minigalaxy.launch_command import LaunchCommand
 
 
@@ -116,6 +118,20 @@ class InstallCoreCompatibilityTest(TestCase):
         self.assertEqual("wineboot.exe", service.runner.run.call_args_list[0].args[0].command[1])
         self.assertEqual("regedit.exe", service.runner.run.call_args_list[1].args[0].command[1])
         self.assertEqual("gog", service.runner.run.call_args_list[1].args[0].env["STORE"])
+
+    def test_linux_installer_is_rejected_before_umu(self):
+        inventory = InstallerInventory()
+        inventory.target_platform = Platform.LINUX
+        inventory.installer_executable = str(self.root / "setup_game.sh")
+
+        error = installer.install_game(self.game, self.config, installer_inventory=inventory)
+
+        self.assertEqual("Only Windows installers can be installed through UMU.", error)
+
+    def test_missing_cached_thumbnail_does_not_fail_install(self):
+        with mock.patch("minigalaxy.xdg.cache_dir", return_value=self.root / "cache"):
+            self.assertEqual("", installer.copy_thumbnail(self.game))
+        self.assertFalse((self.game_dir / "thumbnail.jpg").exists())
 
     def test_synthetic_uninstall_marker_created(self):
         self.assertEqual("", installer.finalize_install(self.game))

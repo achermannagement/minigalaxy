@@ -15,6 +15,8 @@ class MainWindow:
         self._actions = actions
         self._updating = False
         self._search_timer = None
+        self._tiles = {}
+        self._download_rows = {}
         self.migration_report = ""
 
         builder = load_builder("window.ui")
@@ -82,29 +84,34 @@ class MainWindow:
         self.toast_overlay.add_toast(Adw.Toast.new(message))
 
     def _fill_games(self, snapshot) -> None:
-        self._clear(self.library_grid)
-        for view in snapshot.games:
-            if not matches_filters(view, snapshot.filters):
-                continue
-            tile = GameTile(view, self._dispatch)
-            for download in snapshot.downloads:
-                if download.game_id == view.game_id:
-                    tile.set_download_id(download.download_id)
-                    break
-            self.library_grid.append(tile.widget)
+        """Reconcile the grid with the snapshot, touching only tiles that changed."""
+        visible = [view for view in snapshot.games if matches_filters(view, snapshot.filters)]
+        wanted = {view.game_id for view in visible}
+        for game_id in [key for key in self._tiles if key not in wanted]:
+            self.library_grid.remove(self._tiles.pop(game_id).widget)
+        download_ids = {download.game_id: download.download_id for download in snapshot.downloads}
+        for position, view in enumerate(visible):
+            tile = self._tiles.get(view.game_id)
+            if tile is None:
+                tile = GameTile(view, self._dispatch)
+                self._tiles[view.game_id] = tile
+                self.library_grid.insert(tile.widget, position)
+            elif tile.view != view:
+                tile.render(view)
+            tile.set_download_id(download_ids.get(view.game_id, ""))
 
     def _fill_downloads(self, snapshot) -> None:
-        self._clear(self.download_list)
+        wanted = {view.download_id for view in snapshot.downloads}
+        for download_id in [key for key in self._download_rows if key not in wanted]:
+            self.download_list.remove(self._download_rows.pop(download_id).widget)
         for view in snapshot.downloads:
-            self.download_list.append(DownloadRow(view, self._dispatch).widget)
-
-    @staticmethod
-    def _clear(container) -> None:
-        child = container.get_first_child()
-        while child is not None:
-            sibling = child.get_next_sibling()
-            container.remove(child)
-            child = sibling
+            row = self._download_rows.get(view.download_id)
+            if row is None:
+                row = DownloadRow(view, self._dispatch)
+                self._download_rows[view.download_id] = row
+                self.download_list.append(row.widget)
+            elif row.view != view:
+                row.render(view)
 
     def _on_refresh(self, *_args) -> None:
         self._dispatch("refresh")

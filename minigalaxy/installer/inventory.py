@@ -94,6 +94,12 @@ class InstallerInventory:
     def target_platform(self, new_value: str) -> None:
         self.meta[InstallerInventory.MetaKey.PLATFORM] = new_value
 
+    @property
+    def is_windows_installer(self) -> bool:
+        """True only for inventories that hold a runnable Windows installer."""
+        executable = self.installer_executable or ""
+        return self.target_platform == Platform.WINDOWS and executable.lower().endswith(".exe")
+
     def set_path_once(self, installer_path: str = ""):
         """Encapsulates a batch of one-time initialisations like setting directory and inventory file names.
         The initialisation also tries to directly load the contents of the inventory file via `load` (if existing).

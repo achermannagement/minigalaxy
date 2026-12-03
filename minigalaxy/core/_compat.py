@@ -10,6 +10,8 @@ from __future__ import annotations
 import inspect
 from typing import Callable
 
+from minigalaxy import Platform
+
 
 def call_supported(function: Callable, **kwargs):
     """Call *function* with only the keyword arguments it accepts."""
@@ -87,7 +89,7 @@ def get_download_info(api, game, dlc_title: str = "", lang: str = ""):
     return call_supported(
         method,
         game=game,
-        operating_system=getattr(game, "platform", None),
+        operating_system=Platform.WINDOWS,
         dlc_installers=installers,
         lang=lang,
     )
