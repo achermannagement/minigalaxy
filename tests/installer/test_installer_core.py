@@ -1,3 +1,4 @@
+import json
 import subprocess
 import tempfile
 from pathlib import Path
@@ -158,6 +159,27 @@ class InstallCoreCompatibilityTest(TestCase):
         content = desktop_file.read_text(encoding="utf-8")
         self.assertIn("Exec=env GAMEID=123 umu-run /game/Game.exe", content)
         self.assertIn("PrefersNonDefaultGPU=true", content)
+
+    def test_desktop_file_uses_play_task_working_directory(self):
+        applications_dir = self.root / "applications"
+        dosbox_dir = self.game_dir / "DOSBOX"
+        dosbox_dir.mkdir()
+        (dosbox_dir / "dosbox.exe").write_text("", encoding="utf-8")
+        info = {
+            "playTasks": [{
+                "isPrimary": True,
+                "path": "DOSBOX\\dosbox.exe",
+                "workingDir": "DOSBOX",
+            }]
+        }
+        (self.game_dir / "goggame-123.info").write_text(json.dumps(info), encoding="utf-8")
+        with mock.patch("minigalaxy.xdg.applications_dir", return_value=applications_dir), \
+                mock.patch.object(self.game, "get_cached_icon_path", return_value=str(self.root / "missing.png")):
+            error = installer.create_applications_file(self.game)
+
+        self.assertEqual("", error)
+        content = (applications_dir / "Test Game.desktop").read_text(encoding="utf-8")
+        self.assertIn(f"Path={dosbox_dir}", content)
 
     def test_linux_extraction_helpers_are_removed(self):
         for name in ("extract_linux", "get_game_size_from_unzip", "extract_by_wine", "verify_disk_space"):

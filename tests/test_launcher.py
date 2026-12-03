@@ -163,6 +163,53 @@ class LauncherCompatibilityTest(TestCase):
         self.assertEqual("goginfo", commands[0].name)
         self.assertEqual("gog", commands[0].env["STORE"])
 
+    def _play_task_commands(self, task_overrides):
+        (self.game_dir / "DOSBOX").mkdir()
+        (self.game_dir / "DOSBOX" / "dosbox.exe").write_text("", encoding="utf-8")
+        task = {
+            "isPrimary": True,
+            "path": "DOSBOX\\dosbox.exe",
+            "arguments": '-conf "..\\dosbox_xcomud.conf" -c "exit"',
+        }
+        task.update(task_overrides)
+        info = {"playTasks": [task]}
+        (self.game_dir / "goggame-123.info").write_text(json.dumps(info), encoding="utf-8")
+        game = Game("Test Game", game_id=123, install_dir=str(self.game_dir))
+        commands = launcher.get_windows_launch_commands(game, os.listdir(self.game_dir), self._service())
+        return commands[0]
+
+    def test_play_task_working_directory_is_honoured(self):
+        command = self._play_task_commands({"workingDir": "DOSBOX"})
+
+        self.assertEqual(str(self.game_dir / "DOSBOX"), command.working_dir)
+        self.assertEqual([
+            "umu-run",
+            str(self.game_dir / "DOSBOX" / "dosbox.exe"),
+            "-conf", "..\\dosbox_xcomud.conf", "-c", "exit",
+        ], command.command)
+
+    def test_missing_play_task_working_directory_uses_install_dir(self):
+        command = self._play_task_commands({})
+
+        self.assertEqual("", command.working_dir)
+
+    def test_nonexistent_play_task_working_directory_is_ignored(self):
+        command = self._play_task_commands({"workingDir": "Missing"})
+
+        self.assertEqual("", command.working_dir)
+
+    def test_launch_runs_in_play_task_working_directory(self):
+        service = MagicMock()
+        service.runner.popen.return_value = MagicMock()
+        working_dir = str(self.game_dir / "DOSBOX")
+        command = LaunchCommand("goginfo", ["umu-run", "dosbox.exe"], working_dir=working_dir)
+
+        with mock.patch("minigalaxy.launcher.get_compat_service", return_value=service):
+            error, _process = launcher.run_game_subprocess(self._game(), command)
+
+        self.assertEqual("", error)
+        self.assertEqual(working_dir, service.runner.popen.call_args.kwargs["cwd"])
+
     def test_launcher_ignores_native_linux_markers(self):
         files = ["thumbnail.jpg", "start.sh", "dosbox", "scummvm", "game"]
         with self.assertRaises(FileNotFoundError):

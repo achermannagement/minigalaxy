@@ -14,6 +14,7 @@ def _is_env_assignment(token: str) -> bool:
 class LaunchCommand:
     name: str
     command: list[str]
+    working_dir: str = ""
 
     def apply_game_launch_config(self, game: Game) -> None:
         if game.get_info(InfoKey.GAMEMODE) is True:

@@ -82,10 +82,21 @@ def get_windows_exe_cmd_from_goggame_info(game, file: str, service: Compatibilit
         path = task["path"].replace("\\", os.sep)
         executable = os.path.join(game.install_dir, path)
         arguments = shlex.split(task.get("arguments", ""))
+        working_dir = get_play_task_working_dir(game.install_dir, task)
         logging.debug("%s contains execute command [%s]", file, ' '.join([executable, *arguments]))
-        return service.build(game, executable, arguments)
+        return service.build(game, executable, arguments), working_dir
 
     return None
+
+
+def get_play_task_working_dir(install_dir: str, task: dict) -> str:
+    """Resolve the working directory a play task expects, or "" when it has none."""
+    working_dir = str(task.get("workingDir", "") or "").strip().replace("\\", os.sep)
+    if not working_dir:
+        return ""
+    path = working_dir if os.path.isabs(working_dir) else os.path.join(install_dir, working_dir)
+    path = os.path.normpath(path)
+    return path if os.path.isdir(path) else ""
 
 
 def get_windows_launch_commands(game, files, service: CompatibilityService = None) -> list[LaunchCommand]:
@@ -95,9 +106,10 @@ def get_windows_launch_commands(game, files, service: CompatibilityService = Non
 
     goggame_file = os.path.join(game.install_dir, f'goggame-{game.id}.info')
     if os.path.exists(goggame_file):
-        umu_command = get_windows_exe_cmd_from_goggame_info(game, goggame_file, service)
-    if umu_command:
-        launch_commands.append(_launch_command(umu_command, "goginfo"))
+        info_command = get_windows_exe_cmd_from_goggame_info(game, goggame_file, service)
+        if info_command:
+            umu_command, working_dir = info_command
+            launch_commands.append(_launch_command(umu_command, "goginfo", working_dir))
 
     if not launch_commands:
         launch_files = [file for file in files if re.match(r"^Launch .*\.lnk$", file)]
@@ -149,8 +161,9 @@ def set_fps_display(game):
 def run_game_subprocess(game, launch_command: LaunchCommand, service: CompatibilityService = None):
     service = service or get_compat_service()
     command = UmuCommand(launch_command.command, getattr(launch_command, "env", {}))
+    cwd = getattr(launch_command, "working_dir", "") or game.install_dir
     try:
-        process = service.runner.popen(command, cwd=game.install_dir)
+        process = service.runner.popen(command, cwd=cwd)
         error_message = ""
     except CompatError as error:
         process = None
@@ -205,7 +218,7 @@ def send_game_output_to_stdout(process):
     thread.start()
 
 
-def _launch_command(umu_command: UmuCommand, name: str) -> LaunchCommand:
-    launch_command = LaunchCommand(name=name, command=umu_command.command)
+def _launch_command(umu_command: UmuCommand, name: str, working_dir: str = "") -> LaunchCommand:
+    launch_command = LaunchCommand(name=name, command=umu_command.command, working_dir=working_dir)
     launch_command.env = umu_command.env
     return launch_command

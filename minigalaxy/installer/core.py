@@ -246,6 +246,15 @@ def get_exec_line(game: Game) -> str:
     return " ".join(parts)
 
 
+def get_launch_directory(game: Game) -> str:
+    """Directory the launch command must run in; GOG play tasks may need a subdirectory."""
+    try:
+        launch_command = get_execute_commands(game)[0]
+    except (IndexError, OSError, CompatError):
+        return game.install_dir
+    return launch_command.working_dir or game.install_dir
+
+
 def create_applications_file(game: Game, override: bool = False) -> str:
     """Create a .desktop file for the given game."""
     applications_dir = xdg.applications_dir()
@@ -255,7 +264,7 @@ def create_applications_file(game: Game, override: bool = False) -> str:
     desktop_context = {
         "game_bin_path": get_exec_line(game),
         "game_name": game.name,
-        "game_install_dir": game.install_dir,
+        "game_install_dir": get_launch_directory(game),
         "game_icon_path": local_icon_file,
     }
     desktop_definition = """\
