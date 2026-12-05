@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from unittest import TestCase, mock
 from unittest.mock import MagicMock
@@ -276,17 +277,103 @@ class LauncherCompatibilityTest(TestCase):
 
     def test_game_that_exits_immediately_is_reported(self):
         process = MagicMock()
-        process.wait.return_value = 0
+        process.wait.return_value = 5
         process.communicate.return_value = (b"runtime exited", None)
         game = self._game()
-        with mock.patch.object(launcher, "check_if_game_start_process_spawned_final_process", return_value="failed"):
-            self.assertEqual("runtime exited", launcher.check_if_game_started_correctly(process, game))
+        with mock.patch.object(
+            launcher, "check_if_game_start_process_spawned_final_process", return_value=False
+        ):
+            error = launcher.check_if_game_started_correctly(process, game)
+
+        # The exit code must survive: it is the only real evidence of what went wrong.
+        self.assertIn("code 5", error)
+        self.assertIn("runtime exited", error)
+
+    def test_silent_early_exit_is_still_reported(self):
+        process = MagicMock()
+        process.wait.return_value = 1
+        process.communicate.return_value = (b"", None)
+        with mock.patch.object(
+            launcher, "check_if_game_start_process_spawned_final_process", return_value=False
+        ):
+            error = launcher.check_if_game_started_correctly(process, self._game())
+
+        self.assertIn("code 1", error)
+
+    def test_game_still_running_after_grace_period_is_not_an_error(self):
+        process = MagicMock()
+        process.wait.side_effect = subprocess.TimeoutExpired("umu-run", 3)
+        self.assertEqual("", launcher.check_if_game_started_correctly(process, self._game()))
+
+    def test_early_exit_with_a_surviving_child_is_not_an_error(self):
+        process = MagicMock()
+        process.wait.return_value = 0
+        ps_output = f"user {os.getpid() + 10} 1 0 12:00 ? 00:00:00 /game/TestGame\n".encode()
+        with mock.patch.object(subprocess, "check_output", return_value=ps_output):
+            self.assertEqual(
+                "", launcher.check_if_game_started_correctly(process, self._game(name="Test Game"))
+            )
 
     def test_process_check_accepts_child_process(self):
         game = self._game(name="Test Game")
         ps_output = f"user {os.getpid() + 10} 1 0 12:00 ? 00:00:00 /game/TestGame\n".encode()
         with mock.patch.object(subprocess, "check_output", return_value=ps_output):
-            self.assertEqual("", launcher.check_if_game_start_process_spawned_final_process("failed", game))
+            self.assertTrue(launcher.check_if_game_start_process_spawned_final_process(game))
+
+    def test_process_check_survives_a_failing_ps(self):
+        game = self._game(name="Test Game")
+        with mock.patch.object(subprocess, "check_output", side_effect=OSError("no ps")):
+            self.assertFalse(launcher.check_if_game_start_process_spawned_final_process(game))
+
+    def test_unexpected_popen_failure_returns_a_message(self):
+        service = MagicMock()
+        service.runner.popen.side_effect = PermissionError("nope")
+        command = LaunchCommand("Game.exe", ["umu-run", "Game.exe"])
+
+        with mock.patch("minigalaxy.launcher.get_compat_service", return_value=service):
+            error, process = launcher.run_game_subprocess(self._game(), command)
+
+        self.assertIn("Game.exe", error)
+        self.assertIsNone(process)
+
+    def test_watcher_reports_the_exit_code(self):
+        process = MagicMock()
+        process.wait.return_value = 5
+        process.stdout.readline.side_effect = [b"boom\n", b""]
+        reported = []
+
+        launcher.watch_game_process(process, reported.append)
+        self._join_watcher_thread()
+
+        self.assertEqual(1, len(reported))
+        self.assertEqual(5, reported[0].returncode)
+        self.assertIn("boom", reported[0].output)
+
+    def test_watcher_thread_is_a_daemon(self):
+        process = MagicMock()
+        process.wait.return_value = 0
+        process.stdout.readline.return_value = b""
+
+        with mock.patch.object(launcher.threading, "Thread") as thread:
+            launcher.watch_game_process(process, lambda _info: None)
+
+        self.assertTrue(thread.call_args.kwargs["daemon"])
+
+    def test_watcher_survives_a_raising_callback(self):
+        process = MagicMock()
+        process.wait.return_value = 3
+        process.stdout.readline.return_value = b""
+
+        def _boom(_info):
+            raise RuntimeError("callback exploded")
+
+        launcher.watch_game_process(process, _boom)
+        self._join_watcher_thread()
+
+    def _join_watcher_thread(self):
+        for thread in threading.enumerate():
+            if thread.name == "game-process-watcher":
+                thread.join(timeout=5)
 
 
 class LaunchCommandConfigTest(TestCase):

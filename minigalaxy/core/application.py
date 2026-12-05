@@ -121,6 +121,17 @@ class MinigalaxyApplication:
     def set_compat_runtime(self, name: str, path: str = "") -> Future:
         return self._submit(self.games.set_compat_runtime, name, path)
 
+    def set_game_compat_runtime(self, game_id: int, name: str, path: str = "") -> Future:
+        return self._submit(self.games.set_game_compat_runtime, game_id, name, path)
+
+    def game_compat_runtime(self, game_id: int) -> tuple[str, str]:
+        """Read a game's runtime override.
+
+        Deliberately synchronous: it is a single small JSON read and the frontend needs
+        the value on the main thread to preselect a dialog.
+        """
+        return self.games.game_compat_runtime(game_id)
+
     def migrate(self, legacy_root: str | Path | None = None,
                 target_root: str | Path | None = None, dry_run: bool = False) -> Future:
         return self._submit(self._migrate, legacy_root, target_root, dry_run)

@@ -7,6 +7,8 @@ from minigalaxy.compat.runtime import (
     available_runtimes,
     config_text,
     resolve_runtime,
+    resolve_runtime_for,
+    runtime_choices,
 )
 from minigalaxy.compat.umu import UmuRunner, configured_umu_binary, prefix_path
 from minigalaxy.resources import get_data_file
@@ -26,10 +28,18 @@ class CompatibilityService:
 
     @property
     def runtime(self) -> CompatRuntime:
+        """The globally configured runtime, for callers without a game."""
         return resolve_runtime(self.config)
 
     def available_runtimes(self) -> list[CompatRuntime]:
         return available_runtimes()
+
+    def runtime_choices(self) -> list[CompatRuntime]:
+        """Everything a picker can offer: runtime tokens plus installed builds."""
+        return runtime_choices()
+
+    def runtime_for(self, game) -> CompatRuntime:
+        return resolve_runtime_for(self.config, game)
 
     def set_runtime(self, name: str, path: str = "") -> None:
         self.config.compat_runtime = name
@@ -42,7 +52,7 @@ class CompatibilityService:
         return CompatContext(
             game_id=str(getattr(game, "id", 0) or 0),
             install_dir=str(getattr(game, "install_dir", "") or ""),
-            runtime=self.runtime,
+            runtime=self.runtime_for(game),
             umu_game_id=str(override),
             umu_binary=self.runner.binary,
         )

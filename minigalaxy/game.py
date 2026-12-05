@@ -15,6 +15,8 @@ class InfoKey(str, Enum):
     CHECK_UPDATES = "check_for_updates"
     COMMAND = "command"
     COMPAT = "compat"
+    COMPAT_RUNTIME = "compat_runtime"
+    COMPAT_RUNTIME_PATH = "compat_runtime_path"
     CUSTOM_WINE = "custom_wine"
     HIDE_GAME = "hide_game"
     MANGOHUD = "use_mangohud"
@@ -141,6 +143,20 @@ class Game:
         else:
             version = "0"
         return version
+
+    def runtime_override(self) -> tuple[str, str]:
+        """Return the per-game runtime selection as (key, path).
+
+        Both parts are read in one go and returned unmodified: keys are matched
+        case-insensitively by the compat layer but paths are case sensitive, so the
+        values must not be normalised here. An empty pair means "use the global
+        runtime".
+        """
+        info = self.load_minigalaxy_info_json()
+        runtime = info.get(InfoKey.COMPAT_RUNTIME.value)
+        path = info.get(InfoKey.COMPAT_RUNTIME_PATH.value)
+        return (runtime.strip() if isinstance(runtime, str) else "",
+                path.strip() if isinstance(path, str) else "")
 
     def set_info(self, key: InfoKey, value):
         """Set given key-value-pair for the game. Deletes the entry when None is passed as value."""

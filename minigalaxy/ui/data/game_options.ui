@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface domain="minigalaxy">
+  <requires lib="gtk" version="4.0"/>
+  <requires lib="libadwaita" version="1.0"/>
+  <object class="AdwPreferencesPage" id="game_options_page">
+    <child>
+      <object class="AdwPreferencesGroup">
+        <property name="title" translatable="yes">Compatibility</property>
+        <property name="description" translatable="yes">Leave the runtime on the global default unless this game needs a specific one.</property>
+        <child>
+          <object class="AdwComboRow" id="runtime_row">
+            <property name="title" translatable="yes">Runtime</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwEntryRow" id="runtime_path_row">
+            <property name="title" translatable="yes">Custom runtime path</property>
+          </object>
+        </child>
+      </object>
+    </child>
+  </object>
+</interface>

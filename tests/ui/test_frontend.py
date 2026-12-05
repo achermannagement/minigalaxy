@@ -26,7 +26,7 @@ from minigalaxy.core.presentation import (  # noqa: E402
     AuthInfo, AuthStatus, Filters, GameView, StoreSnapshot,
 )
 from minigalaxy.core.state import State  # noqa: E402
-from minigalaxy.ui import browser, download_list, frontend, gametile, preferences, window  # noqa: E402
+from minigalaxy.ui import browser, download_list, frontend, gametile, game_options, preferences, window  # noqa: E402
 from minigalaxy.ui.gtk import Gio  # noqa: E402
 
 
@@ -42,7 +42,10 @@ def make_application(snapshot=None):
     application.compatibility = SimpleNamespace(
         available_runtimes=lambda: [
             SimpleNamespace(key="GE-Proton", name="GE-Proton (latest)")
-        ]
+        ],
+        runtime_choices=lambda: [
+            SimpleNamespace(key="GE-Proton", name="GE-Proton (latest)", path="GE-Proton")
+        ],
     )
     return application
 
@@ -202,6 +205,40 @@ class FrontendTestCase(TestCase):
         application.logout.assert_called_once_with()
         application.set_compat_runtime.assert_called_once_with("custom", "/opt/wine")
         application.migrate.assert_called_once_with(dry_run=False)
+
+    def test_per_game_runtime_dispatch_reaches_core(self):
+        application, frontend_obj = self.make_frontend()
+        frontend_obj._dispatch("game_runtime", game_id=5, name="custom", path="/builds/x")
+        application.set_game_compat_runtime.assert_called_once_with(5, "custom", "/builds/x")
+
+    def test_game_options_action_opens_a_dialog(self):
+        application, frontend_obj = self.make_frontend()
+        application.game_compat_runtime.return_value = ("custom", "/builds/x")
+        application.compatibility.runtime_choices.return_value = []
+        frontend_obj.window = MagicMock()
+
+        dialog = frontend_obj._dispatch("game_options", game_id=5)
+
+        application.game_compat_runtime.assert_called_once_with(5)
+        self.assertIsNotNone(dialog)
+        self.assertIs(dialog, frontend_obj.game_options[5])
+
+    def test_game_options_without_a_game_id_is_a_no_op(self):
+        _application, frontend_obj = self.make_frontend()
+        self.assertIsNone(frontend_obj._dispatch("game_options"))
+
+    def test_reopening_game_options_replaces_the_dialog(self):
+        application, frontend_obj = self.make_frontend()
+        application.game_compat_runtime.return_value = ("", "")
+        application.compatibility.runtime_choices.return_value = []
+        frontend_obj.window = MagicMock()
+
+        first = frontend_obj._dispatch("game_options", game_id=5)
+        with patch.object(first, "close") as close:
+            second = frontend_obj._dispatch("game_options", game_id=5)
+
+        close.assert_called_once()
+        self.assertIsNot(first, second)
 
     def test_notification_and_url_use_gio(self):
         application, frontend_obj = self.make_frontend()
@@ -457,3 +494,74 @@ def frontend_module_download_view(progress=25):
     return DownloadView(
         download_id="save.tar", game_id=7, name="A Game", progress=progress, state="active"
     )
+
+
+def game_option_runtimes():
+    return [
+        SimpleNamespace(key="GE-Proton", name="GE-Proton (latest)", path="GE-Proton"),
+        SimpleNamespace(key="custom", name="Custom path", path=""),
+        SimpleNamespace(key="custom", name="GE-Proton10-34", path="/builds/GE-Proton10-34"),
+    ]
+
+
+class GameOptionsDialogTest(TestCase):
+    """The per-game runtime picker, built on the stubbed GI repository."""
+
+    def _dialog(self, current=("", ""), dispatch=None):
+        dialog = game_options.GameOptionsDialog(
+            dispatch or MagicMock(), 7, "Alpha", game_option_runtimes(), current
+        )
+        self.addCleanup(dialog.close)
+        return dialog
+
+    def test_dialog_is_titled_after_the_game(self):
+        self.assertEqual("Alpha", self._dialog().dialog.set_title.call_args.args[0])
+
+    def test_path_row_is_hidden_for_the_global_default(self):
+        self._dialog().path_row.set_visible.assert_called_with(False)
+
+    def test_path_row_is_shown_for_the_custom_entry(self):
+        dialog = self._dialog(current=("custom", "/somewhere/else"))
+        dialog.path_row.set_visible.assert_called_with(True)
+        dialog.path_row.set_text.assert_called_with("/somewhere/else")
+
+    def test_selecting_a_build_dispatches_it(self):
+        dispatch = MagicMock()
+        dialog = self._dialog(dispatch=dispatch)
+        dialog.runtime_row.get_selected.return_value = 2
+
+        dialog._on_runtime_changed()
+
+        dispatch.assert_called_once_with(
+            "game_runtime", game_id=7, name="custom", path="/builds/GE-Proton10-34"
+        )
+
+    def test_selecting_the_global_default_clears_the_override(self):
+        dispatch = MagicMock()
+        dialog = self._dialog(current=("custom", "/builds/GE-Proton10-34"), dispatch=dispatch)
+        dialog.runtime_row.get_selected.return_value = 0
+
+        dialog._on_runtime_changed()
+
+        dispatch.assert_called_once_with("game_runtime", game_id=7, name="", path="")
+
+    def test_typing_a_path_dispatches_it(self):
+        dispatch = MagicMock()
+        dialog = self._dialog(current=("custom", "/somewhere/else"), dispatch=dispatch)
+        dialog.runtime_row.get_selected.return_value = 3
+        dialog.path_row.get_text.return_value = "/typed/path"
+
+        dialog._on_path_changed()
+
+        dispatch.assert_called_once_with(
+            "game_runtime", game_id=7, name="custom", path="/typed/path"
+        )
+
+    def test_typing_a_path_is_ignored_for_other_entries(self):
+        dispatch = MagicMock()
+        dialog = self._dialog(dispatch=dispatch)
+        dialog.runtime_row.get_selected.return_value = 1
+
+        dialog._on_path_changed()
+
+        dispatch.assert_not_called()

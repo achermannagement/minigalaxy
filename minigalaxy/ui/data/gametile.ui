@@ -57,6 +57,12 @@
             <property name="label" translatable="yes">Uninstall</property>
           </object>
         </child>
+        <child>
+          <object class="GtkButton" id="options_button">
+            <property name="label" translatable="yes">Options</property>
+            <property name="tooltip-text" translatable="yes">Per-game compatibility options</property>
+          </object>
+        </child>
       </object>
     </child>
   </object>

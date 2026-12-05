@@ -18,6 +18,7 @@ from minigalaxy.core.presentation import AuthStatus
 from minigalaxy.css import load_css
 from minigalaxy.ui.browser import LoginBrowser
 from minigalaxy.ui.dialogs import ask_question, show_about, show_error, show_info
+from minigalaxy.ui.game_options import GameOptionsDialog
 from minigalaxy.ui.gtk import Adw, Gio, GLib
 from minigalaxy.ui.preferences import PreferencesDialog
 from minigalaxy.ui.window import MainWindow
@@ -57,6 +58,7 @@ class GtkFrontend:
         )
         self.window = None
         self.preferences = None
+        self.game_options = {}
         self.migration_report = ""
         self._closed = False
         self._subscriptions = []
@@ -143,28 +145,37 @@ class GtkFrontend:
 
     def _dispatch(self, action: str, game_id: int | None = None, **options):
         command_name = GAME_COMMANDS.get(action)
-        if command_name is not None:
-            if game_id is None:
-                return None
-            command = getattr(self.application, command_name)
-            if action == "cancel":
-                return command(game_id, options.get("download_id", ""))
-            return command(game_id)
-        if action == "refresh":
-            return self.application.refresh_library()
-        if action == "filters":
-            return self.application.set_filters(**options)
-        if action == "login":
-            return self.application.login()
-        if action == "logout":
-            return self.application.logout()
+        if command_name is None:
+            return self._dispatch_setting(action, game_id, options)
+        if game_id is None:
+            return None
+        command = getattr(self.application, command_name)
+        if action == "cancel":
+            return command(game_id, options.get("download_id", ""))
+        return command(game_id)
+
+    def _dispatch_setting(self, action: str, game_id: int | None, options: dict):
+        if action == "game_runtime":
+            return self.application.set_game_compat_runtime(
+                game_id, options.get("name", ""), options.get("path", "")
+            )
+        if action == "game_options":
+            return self._open_game_options(game_id)
         if action == "runtime":
             return self.application.set_compat_runtime(
                 options.get("name", ""), options.get("path", "")
             )
-        if action == "migrate":
-            return self.application.migrate(dry_run=options.get("dry_run", False))
-        raise ValueError(f"Unknown frontend action: {action}")
+        handlers = {
+            "refresh": self.application.refresh_library,
+            "filters": lambda: self.application.set_filters(**options),
+            "login": self.application.login,
+            "logout": self.application.logout,
+            "migrate": lambda: self.application.migrate(dry_run=options.get("dry_run", False)),
+        }
+        handler = handlers.get(action)
+        if handler is None:
+            raise ValueError(f"Unknown frontend action: {action}")
+        return handler()
 
     def _on_activate(self, *_args) -> None:
         if self.window is not None:
@@ -200,6 +211,26 @@ class GtkFrontend:
         if self.migration_report:
             self.preferences.set_report(self.migration_report)
         self.preferences.present(self._parent())
+
+    def _open_game_options(self, game_id: int | None):
+        if game_id is None:
+            return None
+        compatibility = getattr(self.application, "compatibility", None)
+        choices = compatibility.runtime_choices() if compatibility is not None else ()
+        current = self.application.game_compat_runtime(game_id)
+        name = ""
+        for view in self._snapshot.games:
+            if view.game_id == game_id:
+                name = view.name
+                break
+
+        dialog = self.game_options.get(game_id)
+        if dialog is not None:
+            dialog.close()
+        dialog = GameOptionsDialog(self._dispatch, game_id, name, choices, current)
+        self.game_options[game_id] = dialog
+        dialog.present(self._parent())
+        return dialog
 
     def _show_about(self) -> None:
         parent = self.window.window if self.window is not None else None

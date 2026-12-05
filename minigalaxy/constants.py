@@ -122,6 +122,19 @@ DOWNLOAD_RETRY_DELAY = 3
 API_CONNECT_TIMEOUT = 15
 API_READ_TIMEOUT = 30
 
+# A launch is probed for this many seconds before it is considered started. Wrappers
+# such as umu-run need much longer than this to map a window, so this only catches
+# failures that happen immediately.
+STARTUP_GRACE_SECONDS = 3.0
+
+# A game process that exits with an error before this many seconds is reported as a
+# failed launch. After it, a non-zero exit is treated as the game ending on its own
+# terms and only logged, so quitting a game normally never triggers an error dialog.
+STARTUP_WINDOW_SECONDS = 60.0
+
+# How many trailing output lines to keep for reporting a failed launch.
+GAME_OUTPUT_TAIL_LINES = 40
+
 # Windows executables to not consider when launching
 BINARY_NAMES_TO_IGNORE = [
     # Standard uninstaller

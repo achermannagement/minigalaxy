@@ -19,6 +19,7 @@ from minigalaxy.core.presentation import AuthInfo, AuthStatus, GameView, StoreSn
 from minigalaxy.entity.state import State
 from minigalaxy.tui import TuiFrontend
 from minigalaxy.tui.screens.dialogs import ConfirmScreen, ErrorScreen, LoginScreen
+from minigalaxy.tui.screens.game_options import GameOptionsScreen
 from minigalaxy.tui.screens.preferences import PreferencesScreen
 from minigalaxy.tui.widgets.game_list import GameListView
 from minigalaxy.tui.widgets.progress import ProgressView
@@ -30,11 +31,25 @@ class FakeConfig:
         self.compat_runtime_path = ""
 
 
+class FakeRuntime:
+    def __init__(self, key: str, name: str, path: str = "") -> None:
+        self.key = key
+        self.name = name
+        self.path = path
+
+
 class FakeCoreApplication:
     def __init__(self) -> None:
         self.events = EventBus()
         self.config = FakeConfig()
         self.commands: list[tuple] = []
+        self.game_runtimes: dict[int, tuple[str, str]] = {}
+        self.compatibility = mock.MagicMock()
+        self.compatibility.runtime_choices.return_value = [
+            FakeRuntime("GE-Proton", "GE-Proton (latest)", "GE-Proton"),
+            FakeRuntime("custom", "GE-Proton10-34", "/builds/GE-Proton10-34"),
+            FakeRuntime("custom", "Custom path", ""),
+        ]
         self.games = {
             1: GameView(game_id=1, name="Hollow Knight", state=State.INSTALLED, installed=True),
             2: GameView(game_id=2, name="Stardew Valley", state=State.DOWNLOADABLE),
@@ -84,6 +99,13 @@ class FakeCoreApplication:
         if path:
             self.config.compat_runtime_path = path
         return self._record("set_compat_runtime", name, path)
+
+    def game_compat_runtime(self, game_id: int) -> tuple[str, str]:
+        return self.game_runtimes.get(game_id, ("", ""))
+
+    def set_game_compat_runtime(self, game_id: int, name: str, path: str = ""):
+        self.game_runtimes[game_id] = (name, path)
+        return self._record("set_game_compat_runtime", game_id, name, path)
 
 
 class TuiFrontendTests(unittest.IsolatedAsyncioTestCase):
@@ -214,6 +236,50 @@ class TuiFrontendTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertEqual(self.core.config.compat_runtime, "Wine-GE")
             self.assertIn(("set_compat_runtime", "Wine-GE", ""), self.core.commands)
+
+    async def test_per_game_runtime_is_saved(self) -> None:
+        async with self.frontend.run_test() as pilot:
+            await self._settle(pilot)
+            await pilot.press("s")
+            await self._settle(pilot)
+            screen = self.frontend.screen
+            self.assertIsInstance(screen, GameOptionsScreen)
+            self.assertEqual("Hollow Knight", screen.game_name)
+
+            screen.select_runtime(2)
+            await self._settle(pilot)
+            await pilot.press("ctrl+s")
+            await self._settle(pilot)
+
+        self.assertEqual(
+            [("set_game_compat_runtime", 1, "custom", "/builds/GE-Proton10-34")],
+            self.core.commands,
+        )
+
+    async def test_per_game_runtime_can_be_cleared(self) -> None:
+        self.core.game_runtimes[1] = ("custom", "/builds/GE-Proton10-34")
+        async with self.frontend.run_test() as pilot:
+            await self._settle(pilot)
+            await pilot.press("s")
+            await self._settle(pilot)
+            screen = self.frontend.screen
+            screen.select_runtime(0)
+            await self._settle(pilot)
+            await pilot.press("ctrl+s")
+            await self._settle(pilot)
+
+        self.assertEqual([("set_game_compat_runtime", 1, "", "")], self.core.commands)
+
+    async def test_options_without_a_selected_game_only_notifies(self) -> None:
+        async with self.frontend.run_test() as pilot:
+            await self._settle(pilot)
+            library = self.frontend.screen
+            with mock.patch.object(library.game_list, "selected_game", return_value=None):
+                await pilot.press("s")
+                await self._settle(pilot)
+            self.assertNotIsInstance(self.frontend.screen, GameOptionsScreen)
+
+        self.assertEqual([], self.core.commands)
 
 
 if __name__ == "__main__":

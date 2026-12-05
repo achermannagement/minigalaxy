@@ -45,6 +45,7 @@ class LibraryScreen(Screen):
         Binding("u", "update", "Update", show=True),
         Binding("x", "uninstall", "Uninstall", show=True),
         Binding("c", "cancel", "Cancel", show=True),
+        Binding("s", "options", "Settings", show=True),
     ]
 
     def compose(self) -> ComposeResult:
@@ -115,3 +116,12 @@ class LibraryScreen(Screen):
 
     def action_cancel(self) -> None:
         self._command("cancel_download", "Canceling download of")
+
+    def action_options(self) -> None:
+        game = self.game_list.selected_game()
+        if game is None:
+            self.app.show_notification("Select a game first")
+            return
+        from minigalaxy.tui.screens.game_options import GameOptionsScreen
+
+        self.app.push_screen(GameOptionsScreen(game.game_id, game.name))

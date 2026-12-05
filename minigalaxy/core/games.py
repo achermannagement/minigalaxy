@@ -10,6 +10,7 @@ import urllib.parse
 from pathlib import Path
 
 from minigalaxy import Platform
+from minigalaxy.constants import STARTUP_WINDOW_SECONDS
 from minigalaxy.game import Game, InfoKey
 from minigalaxy.installer.inventory import InstallerInventory
 
@@ -503,13 +504,46 @@ class GameService:
                 ) or ""
             else:
                 from minigalaxy.launcher import start_game
-                error = start_game(game=game, execute_command=command)
+                error = start_game(
+                    game=game,
+                    execute_command=command,
+                    on_exit=lambda info: self._on_game_exit(game_id, info),
+                )
             if error:
                 raise RuntimeError(str(error))
             return True
         except Exception as error:
             self.events.publish(Error(f"Failed to start {game.name}:", str(error), game_id))
             return False
+
+    def _on_game_exit(self, game_id: int, info) -> None:
+        """Report how a launched game ended.
+
+        A game that dies shortly after starting never reaches the caller of launch_game,
+        so this callback is the only place its failure can surface.
+        """
+        game = self.store.get_game(game_id)
+        name = getattr(game, "name", "") or str(game_id)
+        if info.returncode == 0:
+            LOGGER.info("%s closed normally", name)
+            return
+
+        detail = (
+            f"The game process exited with code {info.returncode} "
+            f"after {info.elapsed:.0f} seconds."
+        )
+        tail = info.output_tail
+        if tail:
+            detail = f"{detail}\n\n{tail}"
+
+        if info.elapsed < STARTUP_WINDOW_SECONDS:
+            LOGGER.warning("%s failed to start: %s", name, detail)
+            self.events.publish(Error(f"{name} exited unexpectedly", detail, game_id))
+            return
+
+        LOGGER.warning("%s exited with code %s after %.0f seconds", name, info.returncode, info.elapsed)
+        if self.frontend is not None:
+            self.frontend.show_notification(f"{name} exited with code {info.returncode}")
 
     def _choose_launch_command(self, game: Game, commands):
         if len(commands) == 1:
@@ -558,6 +592,45 @@ class GameService:
     def _all_states(self):
         ids = [view.game_id for view in self.store.snapshot().games]
         return [(game_id, self._state(game_id)) for game_id in ids if self._state(game_id)]
+
+    def game_compat_runtime(self, game_id: int) -> tuple[str, str]:
+        """Return the per-game (runtime, path) override; empty means "use the global one"."""
+        return self._require_game(game_id).runtime_override()
+
+    def set_game_compat_runtime(self, game_id: int, runtime: str, path: str = "") -> None:
+        """Store a per-game runtime override, or clear it when both values are empty."""
+        game = self._require_game(game_id)
+        runtime = (runtime or "").strip()
+        path = (path or "").strip()
+        if runtime or path:
+            self._validate_game_runtime(runtime, path)
+
+        game.set_info(InfoKey.COMPAT_RUNTIME, runtime or None)
+        game.set_info(InfoKey.COMPAT_RUNTIME_PATH, path or None)
+
+        state = self._state(game_id)
+        self.events.publish(GameStateChanged(game_id, state.state))
+
+        if getattr(self.config, "create_applications_file", False):
+            self._rewrite_applications_file(game)
+
+    def _validate_game_runtime(self, runtime: str, path: str) -> None:
+        """Fail before writing an override that cannot be resolved."""
+        from minigalaxy.compat.runtime import RuntimeSelection, resolve_runtime
+
+        try:
+            resolve_runtime(RuntimeSelection(runtime or "custom", path))
+        except Exception as error:
+            raise RuntimeError(str(error)) from error
+
+    def _rewrite_applications_file(self, game) -> None:
+        """Refresh the .desktop entry so a runtime change reaches the Exec line."""
+        try:
+            from minigalaxy.installer.core import create_applications_file
+
+            create_applications_file(game, override=True)
+        except Exception:
+            LOGGER.exception("Could not rewrite the desktop entry for %s", game.name)
 
     def set_compat_runtime(self, name: str, path: str = "") -> None:
         self.config.compat_runtime = name

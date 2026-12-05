@@ -46,8 +46,10 @@ class GameTile:
         self.progress_bar = builder.get_object("progress_bar")
         self.main_button = builder.get_object("main_button")
         self.secondary_button = builder.get_object("secondary_button")
+        self.options_button = builder.get_object("options_button")
         self.main_button.connect("clicked", self._on_main)
         self.secondary_button.connect("clicked", self._on_secondary)
+        self.options_button.connect("clicked", self._on_options)
         self.render(view)
 
     def set_download_id(self, download_id: str) -> None:
@@ -73,6 +75,7 @@ class GameTile:
         self.main_button.set_visible(view.state != State.NOTLAUNCHABLE)
         self.secondary_button.set_visible(view.state is State.INSTALLED)
         self.secondary_button.set_sensitive(view.state is State.INSTALLED)
+        self.options_button.set_visible(view.installed)
 
     def _on_main(self, *_args) -> None:
         if self._main_action:
@@ -82,3 +85,6 @@ class GameTile:
 
     def _on_secondary(self, *_args) -> None:
         self._dispatch("uninstall", game_id=self._game_id)
+
+    def _on_options(self, *_args) -> None:
+        self._dispatch("game_options", game_id=self._game_id)

@@ -5,22 +5,49 @@ import re
 import shlex
 import subprocess
 import threading
+import time
+from collections import deque
+from dataclasses import dataclass
 
 from minigalaxy import Platform
 from minigalaxy.compat import CompatError, CompatibilityService, UmuCommand
-from minigalaxy.constants import BINARY_NAMES_TO_IGNORE
+from minigalaxy.constants import (
+    BINARY_NAMES_TO_IGNORE,
+    GAME_OUTPUT_TAIL_LINES,
+    STARTUP_GRACE_SECONDS,
+)
 from minigalaxy.game import InfoKey
 from minigalaxy.launch_command import LaunchCommand
 from minigalaxy.translation import _
+
+
+@dataclass(frozen=True)
+class GameExit:
+    """The outcome of a launch that outlived the startup probe."""
+
+    returncode: int
+    elapsed: float
+    output: tuple[str, ...] = ()
+
+    @property
+    def output_tail(self) -> str:
+        return "\n".join(self.output).strip()
 
 
 def get_compat_service() -> CompatibilityService:
     return CompatibilityService()
 
 
-def start_game(game, execute_command: LaunchCommand) -> str:
+def start_game(game, execute_command: LaunchCommand, on_exit=None) -> str:
+    """Launch a game and return "" on success or a human readable error.
+
+    on_exit, when given, is called with a GameExit once the launched process ends.
+    It is only wired up when the launch looks successful, so a failure detected here
+    is never reported twice.
+    """
     error_message = ""
     process = None
+    started_at = time.monotonic()
     service = get_compat_service()
     if not execute_command:
         error_message = "Cannot launch game, because no command to execute was specified"
@@ -36,9 +63,9 @@ def start_game(game, execute_command: LaunchCommand) -> str:
     if not error_message:
         error_message = check_if_game_started_correctly(process, game)
     if not error_message:
-        send_game_output_to_stdout(process)
+        watch_game_process(process, on_exit, started_at)
     if error_message:
-        logging.error(_("Failed to start {}:").format(game.name), exc_info=1)
+        logging.error(_("Failed to start {}:").format(game.name))
         logging.error("Cause of error: %s", error_message)
     return error_message
 
@@ -162,60 +189,126 @@ def run_game_subprocess(game, launch_command: LaunchCommand, service: Compatibil
     service = service or get_compat_service()
     command = UmuCommand(launch_command.command, getattr(launch_command, "env", {}))
     cwd = getattr(launch_command, "working_dir", "") or game.install_dir
+    error_message = ""
+    process = None
     try:
         process = service.runner.popen(command, cwd=cwd)
-        error_message = ""
     except CompatError as error:
-        process = None
         error_message = str(error)
-    except FileNotFoundError:
-        process = None
-        error_message = _("No executable {} was found in {}").format(launch_command.name, game.install_dir)
+    except OSError as error:
+        error_message = _("Could not start {}: {}").format(launch_command.name, error)
 
     return error_message, process
 
 
 def check_if_game_started_correctly(process, game):
-    error_message = ""
+    """Probe a freshly started launch for an immediate failure.
+
+    A wrapper that is still alive after STARTUP_GRACE_SECONDS counts as started; it may
+    spawn the real game and exit, or need a long time to map a window, and neither is
+    visible from here. Anything that exits early is reported with its exit code.
+    """
     try:
-        process.wait(timeout=float(3))
-        error_message = "Game start process has finished prematurely"
+        returncode = process.wait(timeout=float(STARTUP_GRACE_SECONDS))
     except subprocess.TimeoutExpired:
-        pass
+        return ""
 
-    if error_message in ["Game start process has finished prematurely"]:
-        error_message = check_if_game_start_process_spawned_final_process(error_message, game)
+    if check_if_game_start_process_spawned_final_process(game):
+        return ""
 
-    if error_message:
-        stdout, _ = process.communicate()
-        error_message = stdout.decode("utf-8")
-    return error_message
+    detail = _("The launch process exited with code {}.").format(returncode)
+    output = _read_remaining_output(process)
+    if output:
+        detail = f"{detail}\n{output}"
+    return detail
 
 
-def check_if_game_start_process_spawned_final_process(error_message, game):
-    ps_ef = subprocess.check_output(["ps", "-ef"]).decode("utf-8")
-    ps_list = ps_ef.split("\n")
-    for ps in ps_list:
+def _read_remaining_output(process) -> str:
+    """Drain a finished process and return its output, or "" when unavailable."""
+    if getattr(process, "stdout", None) is None:
+        return ""
+    try:
+        stdout, _stderr = process.communicate()
+    except (OSError, ValueError):
+        return ""
+    if not stdout:
+        return ""
+    return stdout.decode("utf-8", errors="replace").strip()
+
+
+def check_if_game_start_process_spawned_final_process(game) -> bool:
+    """Whether a wrapper handed off to a process that is still running."""
+    try:
+        ps_ef = subprocess.check_output(["ps", "-ef"]).decode("utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    for ps in ps_ef.split("\n"):
         ps_split = ps.split()
         if len(ps_split) < 2:
             continue
         if not ps_split[1].isdigit():
             continue
         if int(ps_split[1]) > os.getpid() and game.get_install_directory_name() in ps:
-            error_message = ""
-            break
-    return error_message
+            return True
+    return False
 
 
-def send_game_output_to_stdout(process):
-    def _internal_call(process):
-        for line in iter(process.stdout.readline, b''):
-            print(line.decode('utf-8'), end='')
-        process.stdout.close()
-        process.wait()
+def watch_game_process(process, on_exit=None, started_at=None):
+    """Watch a launched process until it ends and report the outcome.
 
-    thread = threading.Thread(target=_internal_call, args=(process,))
+    This is the only place that observes how a game ends, so it is where the exit code
+    finally becomes available. The thread is a daemon: Minigalaxy must stay able to
+    quit while a game is running.
+    """
+    if process is None:
+        return
+    started = time.monotonic() if started_at is None else started_at
+
+    def _watch():
+        output = _drain_output(process)
+        returncode = _wait_for_exit(process)
+        if returncode is None:
+            return
+        logging.info("Game process exited with code %s", returncode)
+        _report_exit(on_exit, returncode, time.monotonic() - started, output)
+
+    thread = threading.Thread(target=_watch, name="game-process-watcher", daemon=True)
     thread.start()
+
+
+def _drain_output(process):
+    """Forward game output to the log and keep the tail for failure reports."""
+    output = deque(maxlen=GAME_OUTPUT_TAIL_LINES)
+    try:
+        for line in iter(process.stdout.readline, b""):
+            text = line.decode("utf-8", errors="replace").rstrip()
+            output.append(text)
+            logging.debug("[game] %s", text)
+    except (OSError, ValueError) as error:
+        logging.debug("Stopped reading game output: %s", error)
+    finally:
+        try:
+            process.stdout.close()
+        except (OSError, ValueError, AttributeError):
+            pass
+    return output
+
+
+def _wait_for_exit(process):
+    try:
+        return process.wait()
+    except (OSError, ValueError) as error:
+        logging.debug("Could not read the game exit code: %s", error)
+        return None
+
+
+def _report_exit(on_exit, returncode, elapsed, output) -> None:
+    if on_exit is None:
+        return
+    try:
+        on_exit(GameExit(returncode=returncode, elapsed=elapsed, output=tuple(output)))
+    except Exception:
+        logging.exception("Handling the game exit failed")
 
 
 def _launch_command(umu_command: UmuCommand, name: str, working_dir: str = "") -> LaunchCommand:
