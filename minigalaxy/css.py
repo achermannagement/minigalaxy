@@ -9,6 +9,9 @@ APPLICATION_CSS = b"""
 .game-state {
   opacity: 0.75;
 }
+.error {
+  color: @error_color;
+}
 """
 
 _CSS_PROVIDER = Gtk.CssProvider()

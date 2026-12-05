@@ -53,6 +53,9 @@ class FakeConfig:
 class FakeApi:
     def __init__(self):
         self.game = Game("Alpha", game_id=1, url="https://gog.test/alpha")
+        # A real GOG installer entry can list several files; large games ship as
+        # multiple parts and every one of them becomes its own Download.
+        self.files = [{"downlink": "https://gog.test/Alpha.exe"}]
 
     def check_connectivity(self):
         return True
@@ -84,11 +87,11 @@ class FakeApi:
     def get_download_info(self, game, dlc_title="", lang=""):
         return {
             "name": "Alpha installer", "os": "windows",
-            "files": [{"downlink": "https://gog.test/downlink"}],
+            "files": list(self.files),
         }
 
     def get_real_download_link(self, link):
-        return "https://gog.test/Alpha.exe"
+        return "https://gog.test/" + link.rsplit("/", 1)[-1]
 
     def get_download_file_info(self, link):
         return FileInfo(md5="", size=100)
@@ -106,6 +109,14 @@ class FakeDownloadManager:
         if self.auto_finish:
             for download in downloads:
                 download.finish()
+
+    def finish_one(self, index=0):
+        self.downloaded[index].finish()
+
+    def fail_one(self, index=0, error="connection reset"):
+        download = self.downloaded[index]
+        download.error = error
+        download.cancel()
 
     def cancel_download(self, downloads, *args, **kwargs):
         self.canceled.extend(downloads)
@@ -295,6 +306,77 @@ class TestApplicationCommands(unittest.TestCase):
         view = next(v for v in self.app.snapshot().games if v.game_id == 1)
         self.assertEqual(State.DOWNLOADABLE, view.state)
         self.assertEqual([], self.config.current_downloads)
+
+    def _use_multipart_installer(self):
+        # GOG ships large games as setup.exe plus numbered .bin parts
+        self.api.files = [
+            {"downlink": "https://gog.test/Alpha.exe"},
+            {"downlink": "https://gog.test/Alpha-1.bin"},
+        ]
+
+    def test_multipart_download_leaves_no_rows(self):
+        """Every part's row must go away, not just the last one's.
+
+        Only the last finisher used to be deregistered, so a two-part installer
+        left a row at 100% forever, pinning the UI on the downloads page.
+        """
+        self._use_multipart_installer()
+        self.downloads.auto_finish = False
+        self.app.library.refresh()
+        self.assertTrue(self.app.download_game(1).result(timeout=5))
+        self.assertEqual(2, len(self.downloads.downloaded))
+        self.assertEqual(2, len(self.app.snapshot().downloads))
+
+        self.downloads.finish_one(0)
+        self.assertEqual(1, len(self.app.snapshot().downloads), "finished part still listed")
+
+        self.downloads.finish_one(1)
+        self.assertEqual((), self.app.snapshot().downloads)
+        view = next(v for v in self.app.snapshot().games if v.game_id == 1)
+        self.assertEqual(State.INSTALLED, view.state)
+        self.assertEqual([1], self.compat.installed)
+        self.assertEqual([], self.config.current_downloads)
+
+    def test_failed_part_cancels_siblings_and_restores_state(self):
+        self._use_multipart_installer()
+        self.downloads.auto_finish = False
+        self.app.library.refresh()
+        self.assertTrue(self.app.download_game(1).result(timeout=5))
+
+        self.downloads.finish_one(0)
+        self.downloads.fail_one(1)
+
+        self.assertEqual((), self.app.snapshot().downloads)
+        view = next(v for v in self.app.snapshot().games if v.game_id == 1)
+        self.assertEqual(State.DOWNLOADABLE, view.state)
+        self.assertEqual([], self.config.current_downloads)
+        errors = [event for event in self._wait_for_events() if event is Error]
+        self.assertEqual(1, len(errors))
+
+    def test_download_rows_cannot_outlive_tracking(self):
+        """Snapshot rows are derived, so a dropped download can never strand a row."""
+        self.downloads.auto_finish = False
+        self.app.library.refresh()
+        self.assertTrue(self.app.download_game(1).result(timeout=5))
+        self.assertEqual(1, len(self.app.snapshot().downloads))
+
+        self.app.games._downloads.clear()
+        self.assertEqual((), self.app.snapshot().downloads)
+
+    def test_cancel_download_clears_row_and_restores_state(self):
+        self.downloads.auto_finish = False
+        self.app.library.refresh()
+        self.assertTrue(self.app.download_game(1).result(timeout=5))
+        self.assertEqual(1, len(self.app.snapshot().downloads))
+
+        self.assertTrue(self.app.cancel_download(1).result(timeout=5))
+        self.assertEqual((), self.app.snapshot().downloads)
+        view = next(v for v in self.app.snapshot().games if v.game_id == 1)
+        self.assertEqual(State.DOWNLOADABLE, view.state)
+
+    def test_cancel_download_without_downloads_is_a_noop(self):
+        self.app.library.refresh()
+        self.assertFalse(self.app.cancel_download(1).result(timeout=5))
 
     def test_uninstall_and_compat_runtime(self):
         self.app.library.refresh()

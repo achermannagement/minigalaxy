@@ -84,8 +84,13 @@ class GameService:
         self._lock = threading.RLock()
         self._downloads: dict[int, list] = {}
         self._inventories: dict[int, object] = {}
-        self._finished: dict[int, set[str]] = {}
         self._verified_files: dict[int, int] = {}
+        self.store.set_downloads_provider(self.active_downloads)
+
+    def active_downloads(self) -> tuple:
+        """The single source of truth for rows shown on the downloads page."""
+        with self._lock:
+            return tuple(d for downloads in self._downloads.values() for d in downloads)
 
     def transition(self, game_id: int, state: State, *, progress: int | None = None,
                    message: str = "") -> GameState | None:
@@ -164,14 +169,17 @@ class GameService:
         if not self._has_disk_space(game_id, game, inventory):
             return False
 
-        inventory.save()
+        try:
+            inventory.save()
+        except OSError as error:
+            LOGGER.warning("Could not save installer inventory", exc_info=True)
+            self.events.publish(Error("Download error", str(error), game_id))
+            self._restore_state(game_id)
+            return False
         with self._lock:
             self._downloads[game_id] = downloads
             self._inventories[game_id] = inventory
-            self._finished[game_id] = set()
         self.config.add_ongoing_download(game_id)
-        for download in downloads:
-            self.store.set_download(download)
         self.download_manager.download(downloads)
         return True
 
@@ -181,11 +189,18 @@ class GameService:
         inventory.target_platform = Platform.WINDOWS
         download_type = _download_type(update, dlc_title)
         downloads = []
+        seen = set()
         try:
             for index, file_info in enumerate(info["files"]):
                 url = self.api.get_real_download_link(file_info["downlink"])
                 size_info = self.api.get_download_file_info(file_info["downlink"])
                 destination = target_dir / filename_from_url(url)
+                if str(destination) in seen:
+                    # The download manager treats a save_location as the identity of
+                    # a download and would silently drop the duplicate, so the file
+                    # set could never complete and the rows would stick forever.
+                    raise RuntimeError(f"Duplicate download destination {destination.name}")
+                seen.add(str(destination))
                 inventory.set_path_once(str(destination))
                 inventory.add_file(str(destination), size_info)
                 downloads.append(self._make_download(
@@ -228,7 +243,6 @@ class GameService:
         download.out_of_amount = total
 
         def on_progress(percentage):
-            self.store.set_download(download)
             self.store.update_game_state(game_id, progress=int(percentage))
             self.events.publish(
                 DownloadProgress(destination, game_id, int(percentage), "progress")
@@ -254,32 +268,46 @@ class GameService:
         return root / Game.strip_string(name, to_path=True)
 
     def _download_finished(self, game_id: int, download) -> None:
+        """Deregister one finished file; install once no sibling is still running.
+
+        The finished row is dropped unconditionally. Doing that only for the last
+        finisher left every earlier file of a multi-part installer stuck on the
+        downloads page forever.
+        """
         with self._lock:
-            finished = self._finished.setdefault(game_id, set())
-            finished.add(str(download.save_location))
-            downloads = list(self._downloads.get(game_id, []))
+            tracked = self._downloads.get(game_id, [])
+            remaining = [d for d in tracked if d is not download and d.terminal_state is None]
+            self._downloads[game_id] = remaining
             inventory = self._inventories.get(game_id)
-        if len(finished) < len(downloads) or not downloads:
+            if not remaining:
+                self._inventories.pop(game_id, None)
+        if remaining:
             return
-        self.store.remove_download(download)
         self.config.remove_ongoing_download(game_id)
-        with self._lock:
-            self._downloads.pop(game_id, None)
         self.events.publish(DownloadProgress(str(download.save_location), game_id, 100, "completed"))
         if inventory is not None:
-            update = getattr(download, "download_type", None).name == "GAME_UPDATE"
-            self.install_game(game_id, inventory, update=update)
+            update = getattr(download.download_type, "name", "") == "GAME_UPDATE"
+            if not self.install_game(game_id, inventory, update=update):
+                # the download succeeded but cannot be installed; without this the
+                # tile would sit on "Cancel download" with nothing left to cancel
+                self._restore_state(game_id)
 
     def _download_canceled(self, game_id: int, download) -> None:
+        """Abort the whole file set: a partial installer can never be installed."""
         with self._lock:
-            downloads = [d for d in self._downloads.get(game_id, []) if d is not download]
-            self._downloads[game_id] = downloads
+            siblings = [d for d in self._downloads.get(game_id, []) if d is not download]
+            self._downloads.pop(game_id, None)
             self._inventories.pop(game_id, None)
-        self.store.remove_download(download)
+        for other in siblings:
+            self.download_manager.cancel_download([other])
+            other.cancel()
         self.events.publish(DownloadProgress(str(download.save_location), game_id, 0, "canceled"))
-        if not downloads:
-            self.config.remove_ongoing_download(game_id)
-            self._restore_state(game_id)
+        self.config.remove_ongoing_download(game_id)
+        self._restore_state(game_id)
+        if getattr(download, "error", ""):
+            game = self.store.get_game(game_id)
+            name = game.name if game is not None else ""
+            self.events.publish(Error(f"Failed to download {name}", download.error, game_id))
 
     def _restore_state(self, game_id: int) -> None:
         state = self._state(game_id)
@@ -292,24 +320,37 @@ class GameService:
         with self._lock:
             downloads = list(self._downloads.get(game_id, []))
         selected = [d for d in downloads if not download_id or str(d.save_location) == download_id]
-        if not selected:
+        stranded = [
+            d for d in self.store.downloads()
+            if getattr(getattr(d, "game", None), "id", 0) == game_id
+        ]
+        if not selected and not stranded:
             return False
         if self.frontend is not None and not self.frontend.ask_question(
             f"Are you sure you want to cancel downloading {game.name}?"
         ):
             return False
         self.config.remove_ongoing_download(game_id)
-        self.download_manager.cancel_download(selected)
+        if selected:
+            self.download_manager.cancel_download(selected)
         for download in selected:
-            if not getattr(download, "cancel_reason", None):
-                download.cancel()
+            download.cancel()
             inventory_file = Path(download.save_location)
             if inventory_file.is_file() and inventory_file.suffix in (".exe", ".sh"):
                 try:
                     InstallerInventory.from_file_system(str(inventory_file)).delete_files()
                 except Exception:
                     LOGGER.warning("Could not clean partial installer", exc_info=True)
-        self.events.publish(GameStateChanged(game_id, self._state(game_id).state))
+        # Drop the whole game's tracking even if the manager no longer knows about
+        # it, so a row stranded on the downloads page can always be cleared.
+        with self._lock:
+            self._downloads.pop(game_id, None)
+            self._inventories.pop(game_id, None)
+        state = self._state(game_id)
+        if state.state in (State.QUEUED, State.DOWNLOADING, State.UPDATING):
+            self._restore_state(game_id)
+        else:
+            self.events.publish(GameStateChanged(game_id, state.state))
         return True
 
     def install_game(self, game_id: int, inventory=None, *, update: bool = False) -> bool:

@@ -48,6 +48,10 @@ class Download:
         self.current_progress = 0
         self.expected_size = expected_size
         self.download_icon = download_icon
+        # Set once by the DownloadManager when the download reaches a terminal state,
+        # so a row can never be leaked by a missing completion/cancel notification.
+        self.terminal_state = None
+        self.error = ""
 
     def filename(self):
         return os.path.basename(self.save_location)

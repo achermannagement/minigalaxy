@@ -102,6 +102,26 @@ DOWNLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MB
 # This is the file size needed for the download manager to consider resuming worthwhile
 MINIMUM_RESUME_SIZE = 20 * 1024**2  # 20 MB
 
+# Socket timeouts, in seconds. requests' timeout is per socket operation, not a
+# deadline for the whole transfer, so a stalled stream also needs the watchdog
+# below to be detected.
+DOWNLOAD_CONNECT_TIMEOUT = 15
+DOWNLOAD_READ_TIMEOUT = 30
+
+# Abort a transfer that has not made meaningful progress for this many seconds.
+# Checked against a byte-rate window, so a server trickling a few bytes at a
+# time cannot keep a download alive forever.
+DOWNLOAD_STALL_TIMEOUT = 120
+DOWNLOAD_STALL_MIN_BYTES = 512 * 1024
+
+DOWNLOAD_ATTEMPTS = 3
+DOWNLOAD_RETRY_DELAY = 3
+
+# Metadata requests. Without these a hung GOG request pins a game in QUEUED
+# forever, with no download row and no way to cancel it.
+API_CONNECT_TIMEOUT = 15
+API_READ_TIMEOUT = 30
+
 # Windows executables to not consider when launching
 BINARY_NAMES_TO_IGNORE = [
     # Standard uninstaller

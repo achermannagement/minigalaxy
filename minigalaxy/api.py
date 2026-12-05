@@ -10,9 +10,16 @@ from requests import Session
 
 from minigalaxy import Platform
 from minigalaxy.config import Config
-from minigalaxy.constants import IGNORE_GAME_IDS
+from minigalaxy.constants import (
+    API_CONNECT_TIMEOUT,
+    API_READ_TIMEOUT,
+    IGNORE_GAME_IDS,
+)
 from minigalaxy.file_info import FileInfo
 from minigalaxy.game import Game
+
+
+API_TIMEOUT = (API_CONNECT_TIMEOUT, API_READ_TIMEOUT)
 
 
 class NoDownloadLinkFound(BaseException):
@@ -68,7 +75,7 @@ class Api:
 
     def __get_refresh_token(self, params: dict) -> str:
         request_url = "https://auth.gog.com/token"
-        response = self.session.get(request_url, params=params)
+        response = self.session.get(request_url, params=params, timeout=API_TIMEOUT)
         response_params = response.json()
         if "access_token" in response_params and "expires_in" in response_params and "refresh_token" in response_params:
             self.active_token = response_params["access_token"]
@@ -264,7 +271,7 @@ class Api:
     def __get_xml_checksum(self, url):
         result = {}
         try:
-            response = self.session.get(url)
+            response = self.session.get(url, timeout=API_TIMEOUT)
             if response.status_code == http.HTTPStatus.OK and len(response.text) > 0:
                 response_object = ET.fromstring(response.text)
                 if response_object is not None and response_object.attrib:
@@ -342,7 +349,7 @@ class Api:
         }
         result = {}
         try:
-            response = self.session.get(url, headers=headers, params=params)
+            response = self.session.get(url, headers=headers, params=params, timeout=API_TIMEOUT)
             logging.debug("Request %s, return code %s, response body %s", url, response.status_code, response.text)
             if response.status_code < 300:
                 result = response.json()
@@ -353,7 +360,7 @@ class Api:
     def __request_gamesdb(self, game: Game):
         request_url = "https://gamesdb.gog.com/platforms/gog/external_releases/{}".format(game.id)
         try:
-            response = self.session.get(request_url)
+            response = self.session.get(request_url, timeout=API_TIMEOUT)
             response_dict = response.json()
         except (requests.exceptions.ConnectionError, ValueError):
             logging.error("Error retrieving game info for gamesdb", exc_info=1)

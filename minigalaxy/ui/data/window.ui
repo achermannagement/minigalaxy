@@ -109,6 +109,7 @@
                   <object class="AdwViewStackPage" id="status_page_item">
                     <property name="name">status</property>
                     <property name="title" translatable="yes">Status</property>
+                    <property name="visible">False</property>
                     <property name="child">
                       <object class="AdwStatusPage" id="status_page">
                         <property name="icon-name">preferences-system-symbolic</property>
@@ -118,6 +119,12 @@
                     </property>
                   </object>
                 </child>
+              </object>
+            </child>
+            <child type="bottom">
+              <object class="AdwViewSwitcherBar" id="view_switcher_bar">
+                <property name="stack">view_stack</property>
+                <property name="reveal">True</property>
               </object>
             </child>
           </object>

@@ -42,14 +42,19 @@ class TestApplicationStore(unittest.TestCase):
         download.filename.return_value = "game.exe"
         download.current_progress = 42
         download.game = Game("Alpha", game_id=1)
-        self.store.set_download(download)
+        download.error = ""
+        download.terminal_state = None
+        download.cancel_reason = None
+        rows = [download]
+        self.store.set_downloads_provider(lambda: rows)
         snapshot = self.store.snapshot()
         self.assertEqual("alpha", snapshot.filters.search)
         self.assertEqual("tester", snapshot.auth.username)
         self.assertTrue(snapshot.offline)
         self.assertEqual(42, snapshot.downloads[0].progress)
         self.assertEqual(1, snapshot.downloads[0].game_id)
-        self.store.remove_download(download)
+        # downloads are read from the provider at snapshot time, never mirrored
+        rows.clear()
         self.assertEqual((), self.store.snapshot().downloads)
 
     def test_matches_filters(self):

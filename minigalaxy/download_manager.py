@@ -21,16 +21,34 @@ import shutil
 import time
 import threading
 import queue
+import weakref
 
 from concurrent.futures.thread import ThreadPoolExecutor
 from enum import Enum
 from minigalaxy.config import Config, UI_DOWNLOAD_THREADS
-from minigalaxy.constants import DOWNLOAD_CHUNK_SIZE, MINIMUM_RESUME_SIZE
+from minigalaxy.constants import (
+    DOWNLOAD_ATTEMPTS,
+    DOWNLOAD_CHUNK_SIZE,
+    DOWNLOAD_CONNECT_TIMEOUT,
+    DOWNLOAD_READ_TIMEOUT,
+    DOWNLOAD_RETRY_DELAY,
+    DOWNLOAD_STALL_MIN_BYTES,
+    DOWNLOAD_STALL_TIMEOUT,
+    MINIMUM_RESUME_SIZE,
+)
 from minigalaxy.download import Download, DownloadType
 from requests import Session
 from requests.exceptions import RequestException
 
 module_logger = logging.getLogger("minigalaxy.download_manager")
+
+
+class DownloadStalled(RequestException):
+    """The transfer kept the socket alive but stopped making real progress."""
+
+
+class IncompleteTransfer(RequestException):
+    """The response ended before the advertised number of bytes arrived."""
 
 
 class QueuedDownloadItem:
@@ -120,6 +138,8 @@ class DownloadManager:
         }
 
         self.__cancel = {}
+        # Weak so completed downloads do not accumulate here for the process lifetime
+        self.__cleaned = weakref.WeakSet()
         self.workers = {}
         # The list of currently active downloads
         # These are items not in the queue, but currently being downloaded
@@ -345,30 +365,38 @@ class DownloadManager:
         for download in download_dict.keys():
             self.logger.debug("download: {}".format(download))
             for download_queue in self.queues:
-                new_queue = queue.PriorityQueue()
+                self.__split_queue_for_cancel(download_queue, download, cancel_state)
 
-                while not download_queue.empty():
-                    queued_download = download_queue.get()
+    def __split_queue_for_cancel(self, download_queue, download, cancel_state):
+        """Cancel matching queued items, keeping the rest in their original order.
 
-                    # Test a Download against a QueuedDownloadItem
-                    should_cancel = download == queued_download.item
+        Uses get_nowait() throughout: empty()+get() can block forever when a
+        worker takes the last item in between the two calls.
+        """
+        kept = queue.PriorityQueue()
+        while True:
+            try:
+                queued_download = download_queue.get_nowait()
+            except queue.Empty:
+                break
 
-                    # test for other assets
-                    if not should_cancel:
-                        should_cancel = download.save_location == queued_download.item.save_location
+            item = queued_download.item
+            # Test a Download against a QueuedDownloadItem
+            should_cancel = download == item or download.save_location == item.save_location
+            if should_cancel:
+                self.__request_download_cancel(download, cancel_state)
+                self.__notify_listeners(cancel_state, download)
+            else:
+                kept.put(queued_download)
+            # Mark the task as "done" to keep counts correct so
+            # we can use join() or other functions later
+            download_queue.task_done()
 
-                    if should_cancel:
-                        self.__request_download_cancel(download, cancel_state)
-                        self.__notify_listeners(cancel_state, download)
-                    else:
-                        new_queue.put(queued_download)
-                    # Mark the task as "done" to keep counts correct so
-                    # we can use join() or other functions later
-                    download_queue.task_done()
-                # Copy items back over to the queue
-                while not new_queue.empty():
-                    item = new_queue.get()
-                    download_queue.put(item)
+        while True:
+            try:
+                download_queue.put(kept.get_nowait())
+            except queue.Empty:
+                break
 
     def cancel_all_downloads(self, cancel_state=DownloadState.CANCELED):
         """Cancel all current downloads queued"""
@@ -376,8 +404,11 @@ class DownloadManager:
         self.logger.debug("Canceling all downloads")
         for download_queue in self.queues:
             self.logger.debug("queue length: {}".format(download_queue.qsize()))
-            while not download_queue.empty():
-                download = download_queue.get().item
+            while True:
+                try:
+                    download = download_queue.get_nowait().item
+                except queue.Empty:
+                    break
                 self.logger.debug("canceling another download: {}".format(download.save_location))
                 self.__request_download_cancel(download, cancel_state)
                 self.__notify_listeners(cancel_state, download)
@@ -433,56 +464,90 @@ class DownloadManager:
 
             try:
                 download = download_queue.get(block=True, timeout=0.3).item
-                # Update the active downloads
-                with self.active_downloads_lock:
-                    self._add_to_active_downloads(download, download_queue)
-                    self.__remove_from_queued_list(download)
-
-                self.__notify_listeners(DownloadState.STARTED, download)
-                self.__download_file(download, download_queue)
-                # Mark the task as done to keep counts correct so
-                # we can use join() or other functions later
-                download_queue.task_done()
             except queue.Empty:
                 # happens all the time
-                pass
+                continue
 
-            # This code block only works with python 3.13 and requires usage of Queue.shutdown
-            # except queue.ShutDown:
-            #    self.logger.debug("Shutting down worker %s because DownloadManager.shutdown() was called",
-            #                      threading.current_thread().name)
-            #    return
+            self.__run_download(download, download_queue)
 
-    def __download_file(self, download, download_queue):
+    def __run_download(self, download, download_queue):
+        """Run one download and guarantee it reaches exactly one terminal state.
+
+        Nothing may escape this method: an exception used to kill the worker
+        thread outright, which left the download registered forever with no
+        completion or failure notification, freezing it on the downloads page.
         """
-        This is called by __download_thread to download a file
-        It is also called directly by the thread created in download_now
-        Users of this library should not need to call this.
+        result, error = DownloadState.FAILED, ""
+        if download.terminal_state is not None:
+            # a requeued download starts a fresh life cycle
+            download.cancel_reason = None if download.terminal_state == DownloadState.REQUEUE else download.cancel_reason
+            download.terminal_state = None
+            download.error = ""
+        try:
+            with self.active_downloads_lock:
+                self._add_to_active_downloads(download, download_queue)
+                self.__remove_from_queued_list(download)
 
-        Args:
-            The Download to download
+            self.__notify_listeners(DownloadState.STARTED, download)
+            result, error = self.__download_file(download)
+        except Exception:
+            self.logger.exception("Download worker error for %s", download.filename())
+            if self.__cancel_requested(download):
+                # a user cancel outranks an unexpected crash
+                result = self.__get_cancel_state(download) or DownloadState.CANCELED
+            else:
+                result, error = DownloadState.FAILED, "Unexpected error while downloading"
+        finally:
+            try:
+                if download.terminal_state is None:
+                    download.terminal_state = result
+                    download.error = error or ""
+                    self.__notify_listeners(
+                        result, download, additional_params=[error] if error else []
+                    )
+                    self._remove_from_active_downloads(download)
+                    self.__cleanup_meta(download, result)
+            except Exception:
+                # Nothing may escape here: it would kill the worker and leave the
+                # download registered with no terminal state, forever.
+                self.logger.exception("Could not finish download %s", download.filename())
+            finally:
+                # keep queue counts correct so join() and friends stay usable
+                download_queue.task_done()
+
+    def __download_file(self, download):
         """
-        self.__prepare_location(download.save_location)
-        # clear flags from previous attempts
-        self.__clear_cancel_state(download)
+        Attempt to download a file, retrying transient network failures.
 
-        download_attempts = 5
+        Called by __run_download. Returns the terminal DownloadState and an
+        error message; it never raises.
+        """
+        last_error = ""
+        try:
+            self.__prepare_location(download.save_location)
+            # clear flags from previous attempts
+            self.__clear_cancel_state(download)
+        except Exception as error:
+            self.logger.exception("Could not prepare %s", download.save_location)
+            return DownloadState.FAILED, str(error)
+
+        download_attempts = DOWNLOAD_ATTEMPTS
         result = None
-        last_error = None
         while 0 < download_attempts:
             try:
                 start_point, download_mode = self.__get_start_point_and_download_mode(download)
-                result = self.__download_operation(download, start_point, download_mode)
+                result = self.__download_operation(
+                    download, start_point, download_mode, announce_start=download_attempts == DOWNLOAD_ATTEMPTS
+                )
                 self.logger.debug("Returning result from _download_operation: {}".format(result))
                 break
             except RequestException as e:
                 result = DownloadState.FAILED
                 self.logger.error("Received error downloading file [%s]: %s", download.url, e)
                 last_error = str(e)  # FIXME: need a way to remove token from error
-                # TODO: maybe add an incrementally growing sleep time instead
                 if download_attempts > 1:
                     # only sleep when there are retries left
-                    time.sleep(10)  # don't immediately use up all retries
+                    time.sleep(DOWNLOAD_RETRY_DELAY)
             download_attempts -= 1
 
         # Successful downloads
@@ -493,13 +558,10 @@ class DownloadManager:
         if not result and self.__cancel_requested(download):
             result = self.__get_cancel_state(download)
             self.logger.debug("Download was canceled: {}, reason: {}".format(download.save_location, str(result)))
+            return result, ""
         if not result:
             result = DownloadState.FAILED
-
-        additional_info = [last_error] if last_error else []
-        self.__notify_listeners(result, download, additional_params=additional_info)
-        self._remove_from_active_downloads(download)
-        self.__cleanup_meta(download, result)
+        return result, last_error
 
     def __prepare_location(self, save_location):
         """
@@ -535,7 +597,7 @@ class DownloadManager:
                 os.remove(download.save_location)
         return start_point, download_mode
 
-    def __download_operation(self, download, start_point, download_mode):
+    def __download_operation(self, download, start_point, download_mode, announce_start=True):
         """
         Download the file
         This is called by __download_file to actually perform the download
@@ -546,22 +608,29 @@ class DownloadManager:
             The file mode to save the file as.
               For example, "wb" to create a new file
               or "ab" to append to a file for download resumes
+            Whether to announce zero progress. Suppressed on retries so the bar
+            does not jump back to the start every attempt.
         """
         resume_header = {'Range': 'bytes={}-'.format(start_point)}
-        with self.session.get(download.url, headers=resume_header, stream=True, timeout=30) as download_request:
+        timeout = (DOWNLOAD_CONNECT_TIMEOUT, DOWNLOAD_READ_TIMEOUT)
+        with self.session.get(download.url, headers=resume_header, stream=True, timeout=timeout) as download_request:
             # stop retries when 404 is received
             if download_request.status_code == 404:
                 return DownloadState.FAILED
 
             downloaded_size = start_point
-            self.__notify_listeners(DownloadState.PROGRESS, download, download_params=[0])
+            if announce_start:
+                self.__notify_listeners(DownloadState.PROGRESS, download, download_params=[0])
             file_size = self.__handle_download_size(download_request, download, downloaded_size)
 
             if file_size == downloaded_size:
+                if file_size == 0:
+                    raise IncompleteTransfer(f"{download.filename()} returned no data")
                 self.__notify_listeners(DownloadState.PROGRESS, download, download_params=[100])
                 return DownloadState.COMPLETED
 
             current_progress = 0
+            window_start, window_bytes = time.monotonic(), downloaded_size
             with open(download.save_location, download_mode) as save_file:
                 for chunk in download_request.iter_content(chunk_size=DOWNLOAD_CHUNK_SIZE):
                     save_file.write(chunk)
@@ -570,10 +639,34 @@ class DownloadManager:
                         return None
 
                     current_progress = self.__update_download_progress(downloaded_size, file_size, current_progress, download)
+                    window_start, window_bytes = self.__check_stall(
+                        download, downloaded_size, window_start, window_bytes
+                    )
 
+        if file_size and downloaded_size < file_size:
+            raise IncompleteTransfer(
+                f"{download.filename()} stopped after {downloaded_size} of {file_size} bytes"
+            )
         if not file_size:
             self.__notify_listeners(DownloadState.PROGRESS, download, download_params=[100])
         return DownloadState.COMPLETED
+
+    def __check_stall(self, download, downloaded_size, window_start, window_bytes):
+        """Abort a transfer that is not shifting enough bytes per stall window.
+
+        A plain "time since the last chunk" check is not enough: a server that
+        drips a few bytes at a time keeps resetting it while making no real
+        progress, and the downloads page would sit there forever.
+        """
+        now = time.monotonic()
+        if now - window_start < DOWNLOAD_STALL_TIMEOUT:
+            return window_start, window_bytes
+        if downloaded_size - window_bytes < DOWNLOAD_STALL_MIN_BYTES:
+            raise DownloadStalled(
+                f"{download.filename()} stalled: less than "
+                f"{DOWNLOAD_STALL_MIN_BYTES // 1024} KiB in {DOWNLOAD_STALL_TIMEOUT}s"
+            )
+        return now, downloaded_size
 
     def __handle_download_size(self, request, download, downloaded_size):
         file_size = None
@@ -707,9 +800,12 @@ class DownloadManager:
         download.cancel_reason = cancel_type  # temporary addition for feedback by side_effect for LibraryEntry
         with self.active_downloads_lock:
             is_active = download in self.active_downloads
+            never_started = download.save_location in self.queued_downloads
 
-        # active downloads are taken care of in __download_file
-        if not is_active and self.__is_cancel_type(cancel_type):
+        # Active downloads are cleaned up by __run_download once the worker notices
+        # the cancel flag. Only downloads that will never be picked up need cleaning
+        # here -- otherwise a cancel racing a finished download deletes the file.
+        if never_started and not is_active and self.__is_cancel_type(cancel_type):
             self.__cleanup_meta(download, cancel_type)
 
         # must come after __cleanup_meta, because that might clear the pause flag
@@ -729,6 +825,13 @@ class DownloadManager:
     def __cleanup_meta(self, download, last_state):
         """depending on the end state of a download, we might want to keep/remove a different set of state data
         about a download. That is what this method controls"""
+        # Guard against double cleanup: it can be reached both from
+        # __request_download_cancel and from the worker funnel, and on REQUEUE it
+        # re-enqueues, which must not happen twice.
+        with self.active_downloads_lock:
+            if download in self.__cleaned:
+                return
+            self.__cleaned.add(download)
         self.logger.debug('Cleaning up meta data for: %s', download.filename())
         if last_state in [DownloadState.CANCELED]:
             self.__clear_cancel_state(download)
@@ -741,6 +844,8 @@ class DownloadManager:
         self.__remove_from_queued_list(download)
 
         if last_state == DownloadState.REQUEUE:
+            with self.active_downloads_lock:
+                self.__cleaned.discard(download)
             self.download(download)
 
     def __is_cancel_type(self, state: DownloadState):

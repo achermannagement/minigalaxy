@@ -15,6 +15,7 @@ class MainWindow:
         self._actions = actions
         self._updating = False
         self._search_timer = None
+        self._had_downloads = False
         self._tiles = {}
         self._download_rows = {}
         self.migration_report = ""
@@ -64,13 +65,27 @@ class MainWindow:
         self._updating = False
         self._fill_games(snapshot)
         self._fill_downloads(snapshot)
-        if not snapshot.games:
+        self._select_view(snapshot, bool(snapshot.downloads))
+
+    def _select_view(self, snapshot, has_downloads: bool) -> None:
+        """Switch pages only on transitions so the view switcher stays usable.
+
+        Auto-switching is a convenience; it must never be the only way to change
+        pages, or a stranded download row pins the user on the downloads page.
+        """
+        if not snapshot.games and not has_downloads:
             self.status_page.set_description(_("No games found in your library."))
             self.view_stack.set_visible_child_name("status")
-        elif snapshot.downloads:
+            self._had_downloads = False
+            return
+        if has_downloads and not self._had_downloads:
             self.view_stack.set_visible_child_name("downloads")
-        else:
+        elif not has_downloads and self._had_downloads:
             self.view_stack.set_visible_child_name("library")
+        elif self.view_stack.get_visible_child_name() == "status":
+            # the loading page is not reachable from the switcher, so leave it
+            self.view_stack.set_visible_child_name("downloads" if has_downloads else "library")
+        self._had_downloads = has_downloads
 
     def set_loading(self, reason: str = "") -> None:
         self.status_page.set_title(_("Loading library"))

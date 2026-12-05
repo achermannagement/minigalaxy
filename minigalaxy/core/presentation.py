@@ -54,6 +54,7 @@ class DownloadView:
     progress: int
     state: str
     save_location: str = ""
+    error: str = ""
 
 
 @dataclass(frozen=True, slots=True)

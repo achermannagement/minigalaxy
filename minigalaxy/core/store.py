@@ -25,7 +25,7 @@ class ApplicationStore:
         self._lock = threading.RLock()
         self._games: dict[int, Game] = {}
         self._states: dict[int, GameState] = {}
-        self._downloads: dict[str, object] = {}
+        self._downloads_provider = None
         self._filters = Filters()
         self._auth = AuthInfo()
         self._offline = False
@@ -77,19 +77,22 @@ class ApplicationStore:
             self._states[game_id] = updated
             return updated
 
-    def set_download(self, download: object) -> None:
-        key = str(getattr(download, "save_location", id(download)))
-        with self._lock:
-            self._downloads[key] = download
+    def set_downloads_provider(self, provider) -> None:
+        """Register the authoritative source of active downloads.
 
-    def remove_download(self, download: object) -> None:
-        key = str(getattr(download, "save_location", id(download)))
+        The store deliberately keeps no download state of its own: mirroring a
+        second registry is exactly how rows used to leak and pin the UI.
+        """
         with self._lock:
-            self._downloads.pop(key, None)
+            self._downloads_provider = provider
 
-    def clear_downloads(self) -> None:
+    def downloads(self) -> tuple[object, ...]:
+        """Read the active downloads from the provider, outside the store lock."""
         with self._lock:
-            self._downloads.clear()
+            provider = self._downloads_provider
+        if provider is None:
+            return ()
+        return tuple(provider())
 
     def set_filters(self, **changes) -> Filters:
         with self._lock:
@@ -105,6 +108,9 @@ class ApplicationStore:
             self._offline = offline
 
     def snapshot(self) -> StoreSnapshot:
+        # Read the downloads before taking the store lock: the provider walks the
+        # game service's own lock, so nesting the two would risk a lock-order cycle.
+        downloads = tuple(_download_view(download) for download in self.downloads())
         with self._lock:
             views = []
             for key, game in self._games.items():
@@ -129,17 +135,6 @@ class ApplicationStore:
                     )
                 )
             views.sort(key=lambda view: (view.name.lower(), view.game_id))
-            downloads = tuple(
-                DownloadView(
-                    download_id=str(getattr(download, "save_location", key)),
-                    game_id=_download_game_id(download),
-                    name=getattr(download, "filename", lambda: key)(),
-                    progress=int(getattr(download, "current_progress", 0) or 0),
-                    state=str(getattr(download, "cancel_reason", "") or "active"),
-                    save_location=str(getattr(download, "save_location", "")),
-                )
-                for key, download in self._downloads.items()
-            )
             return StoreSnapshot(
                 games=tuple(views),
                 downloads=downloads,
@@ -147,6 +142,31 @@ class ApplicationStore:
                 auth=self._auth,
                 offline=self._offline,
             )
+
+
+def _download_view(download: object) -> DownloadView:
+    save_location = str(getattr(download, "save_location", ""))
+    filename = getattr(download, "filename", None)
+    return DownloadView(
+        download_id=save_location,
+        game_id=_download_game_id(download),
+        name=filename() if callable(filename) else save_location,
+        progress=int(getattr(download, "current_progress", 0) or 0),
+        state=_download_state(download),
+        save_location=save_location,
+        error=str(getattr(download, "error", "") or ""),
+    )
+
+
+def _download_state(download: object) -> str:
+    """Renderable state name. Deliberately never a raw enum repr."""
+    terminal = getattr(download, "terminal_state", None)
+    if terminal is not None:
+        return str(getattr(terminal, "name", terminal)).lower()
+    cancel_reason = getattr(download, "cancel_reason", None)
+    if cancel_reason is not None:
+        return str(getattr(cancel_reason, "name", cancel_reason)).lower()
+    return "active"
 
 
 def _download_game_id(download: object) -> int:

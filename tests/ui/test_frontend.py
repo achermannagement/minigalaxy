@@ -355,6 +355,43 @@ class FrontendTestCase(TestCase):
         dispatch.assert_called_with("cancel", game_id=8, download_id="installer.exe")
         downloading.progress_bar.set_fraction.assert_called_with(0.42)
 
+    def test_view_switches_only_on_download_transitions(self):
+        """Auto-switching is a convenience, not the only way to change pages.
+
+        Re-asserting the downloads page on every render is what made a stranded
+        row impossible to escape from.
+        """
+        application, frontend_obj = self.make_frontend()
+        main = window.MainWindow(frontend_obj.app, MagicMock(),
+                                 {key: MagicMock() for key in ("login", "preferences", "about", "quit")})
+        game = GameView(game_id=1, name="A Game", state=State.INSTALLED)
+        view = frontend_module_download_view()
+
+        main.render(StoreSnapshot(games=(game,)))
+        main.view_stack.set_visible_child_name.reset_mock()
+
+        main.render(StoreSnapshot(games=(game,), downloads=(view,)))
+        self.assertEqual("downloads", main.view_stack.set_visible_child_name.call_args.args[0])
+
+        main.view_stack.set_visible_child_name.reset_mock()
+        main.render(StoreSnapshot(games=(game,), downloads=(frontend_module_download_view(progress=60),)))
+        main.view_stack.set_visible_child_name.assert_not_called()
+
+        main.render(StoreSnapshot(games=(game,)))
+        self.assertEqual("library", main.view_stack.set_visible_child_name.call_args.args[0])
+
+    def test_loading_page_is_left_when_the_library_arrives(self):
+        application, frontend_obj = self.make_frontend()
+        main = window.MainWindow(frontend_obj.app, MagicMock(),
+                                 {key: MagicMock() for key in ("login", "preferences", "about", "quit")})
+        game = GameView(game_id=1, name="A Game", state=State.INSTALLED)
+        main.view_stack.get_visible_child_name.return_value = "status"
+        main.view_stack.set_visible_child_name.reset_mock()
+
+        main.render(StoreSnapshot(games=(game,)))
+
+        self.assertEqual("library", main.view_stack.set_visible_child_name.call_args.args[0])
+
     def test_download_row_dispatches_cancel(self):
         dispatch = MagicMock()
         row = download_list.DownloadRow(
