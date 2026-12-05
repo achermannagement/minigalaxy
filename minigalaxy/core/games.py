@@ -536,11 +536,13 @@ class GameService:
         if tail:
             detail = f"{detail}\n\n{tail}"
 
-        if info.elapsed < STARTUP_WINDOW_SECONDS:
+        if info.elapsed < STARTUP_WINDOW_SECONDS and info.returncode > 0:
             LOGGER.warning("%s failed to start: %s", name, detail)
             self.events.publish(Error(f"{name} exited unexpectedly", detail, game_id))
             return
 
+        # A negative code means the process was killed by a signal, which is usually the
+        # user or the system stopping it on purpose, so it must not raise an alarm.
         LOGGER.warning("%s exited with code %s after %.0f seconds", name, info.returncode, info.elapsed)
         if self.frontend is not None:
             self.frontend.show_notification(f"{name} exited with code {info.returncode}")
@@ -613,6 +615,23 @@ class GameService:
 
         if getattr(self.config, "create_applications_file", False):
             self._rewrite_applications_file(game)
+
+    def game_wrapper_bypass(self, game_id: int) -> bool:
+        """Whether this game launches with bundled dgVoodoo DLLs moved aside."""
+        return bool(self._require_game(game_id).get_info(InfoKey.BYPASS_DGVOODOO))
+
+    def set_game_wrapper_bypass(self, game_id: int, enabled: bool) -> None:
+        """Store the dgVoodoo bypass flag.
+
+        The install directory is reconciled on the next launch rather than here: knowing
+        which directory holds the wrappers needs the resolved launch command, and
+        building that does real work (umu checks, prefix preparation).
+        """
+        game = self._require_game(game_id)
+        game.set_info(InfoKey.BYPASS_DGVOODOO, True if enabled else None)
+
+        state = self._state(game_id)
+        self.events.publish(GameStateChanged(game_id, state.state))
 
     def _validate_game_runtime(self, runtime: str, path: str) -> None:
         """Fail before writing an override that cannot be resolved."""

@@ -82,6 +82,11 @@ class GameExitReportingTest(GameRuntimeTestBase):
         self.assertEqual(1, len(errors))
         self.assertNotIn("Failure", errors[0].detail)
 
+    def test_killed_by_a_signal_does_not_raise_an_alarm(self):
+        errors = self._exit(-9, elapsed=30.0)
+        self.assertEqual([], errors)
+        self.assertEqual(1, len(self.frontend.notifications))
+
     def test_unknown_game_does_not_raise(self):
         self.service._on_game_exit(999, GameExit(1, 1.0))
 
@@ -132,6 +137,31 @@ class GameRuntimeOverrideTest(GameRuntimeTestBase):
             self.service.set_game_compat_runtime(1, "custom", "/builds/x")
 
         create.assert_not_called()
+
+
+class WrapperBypassSettingTest(GameRuntimeTestBase):
+    def test_default_is_off(self):
+        self.assertFalse(self.service.game_wrapper_bypass(1))
+
+    def test_enabling_is_stored_and_published(self):
+        self.service.set_game_wrapper_bypass(1, True)
+        self.bus.wait_for_idle(timeout=5)
+
+        self.assertTrue(self.service.game_wrapper_bypass(1))
+        self.assertIn(GameStateChanged, [type(event) for event in self.events])
+
+    def test_disabling_removes_the_key(self):
+        self.service.set_game_wrapper_bypass(1, True)
+        self.service.set_game_wrapper_bypass(1, False)
+
+        self.assertFalse(self.service.game_wrapper_bypass(1))
+        self.assertNotIn(InfoKey.BYPASS_DGVOODOO.value, self.game.load_minigalaxy_info_json())
+
+    def test_it_does_not_disturb_the_runtime_override(self):
+        self.service.set_game_compat_runtime(1, "custom", "/builds/x")
+        self.service.set_game_wrapper_bypass(1, True)
+
+        self.assertEqual(("custom", "/builds/x"), self.service.game_compat_runtime(1))
 
 
 if __name__ == "__main__":

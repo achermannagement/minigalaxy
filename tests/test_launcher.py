@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 from minigalaxy import Platform, launcher
 from minigalaxy.compat import CompatError, CompatibilityService, UmuCommand
-from minigalaxy.game import Game
+from minigalaxy.game import Game, InfoKey
 from minigalaxy.launch_command import LaunchCommand
 
 
@@ -374,6 +374,76 @@ class LauncherCompatibilityTest(TestCase):
         for thread in threading.enumerate():
             if thread.name == "game-process-watcher":
                 thread.join(timeout=5)
+
+
+class WrapperBypassTest(TestCase):
+    """The per-game dgVoodoo bypass, reconciled from the launch command's directory."""
+
+    MARKER = "dgVoodoo".encode("utf-16-le")
+
+    def setUp(self):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.game_dir = Path(temp_dir.name) / "PRG_ENG"
+        self.game_dir.mkdir()
+        for name in ("ddraw.dll", "D3DImm.dll"):
+            (self.game_dir / name).write_bytes(self.MARKER + b"stub")
+        (self.game_dir / "d3drm.dll").write_bytes(b"microsoft")
+
+    def _command(self):
+        executable = str(self.game_dir / "DarkOmen.exe")
+        return LaunchCommand("goginfo", ["umu-run", executable], executable=executable)
+
+    def _game(self, bypass):
+        return FakeGame(info={InfoKey.BYPASS_DGVOODOO: bypass})
+
+    def test_enabling_moves_dgvoodoo_out_of_the_executable_directory(self):
+        launcher.apply_wrapper_bypass(self._game(True), self._command())
+
+        self.assertFalse((self.game_dir / "ddraw.dll").exists())
+        self.assertFalse((self.game_dir / "D3DImm.dll").exists())
+        self.assertTrue((self.game_dir / "d3drm.dll").is_file())
+
+    def test_disabling_puts_them_back(self):
+        launcher.apply_wrapper_bypass(self._game(True), self._command())
+        launcher.apply_wrapper_bypass(self._game(False), self._command())
+
+        self.assertTrue((self.game_dir / "ddraw.dll").is_file())
+        self.assertTrue((self.game_dir / "D3DImm.dll").is_file())
+
+    def test_a_command_without_an_executable_is_a_no_op(self):
+        launcher.apply_wrapper_bypass(self._game(True), LaunchCommand("goginfo", ["umu-run"]))
+
+        self.assertTrue((self.game_dir / "ddraw.dll").is_file())
+
+    def test_enable_and_shift_applied_by_start_game(self):
+        # The bypass is reconciled before the process is spawned, not after.
+        process = MagicMock()
+        process.wait.side_effect = subprocess.TimeoutExpired("umu-run", 3)
+        service = MagicMock()
+        service.runner.popen.return_value = process
+        command = self._command()
+
+        with mock.patch("minigalaxy.launcher.get_compat_service", return_value=service), \
+                mock.patch.object(launcher, "watch_game_process"):
+            error = launcher.start_game(self._game(True), command)
+
+        self.assertEqual("", error)
+        self.assertFalse((self.game_dir / "ddraw.dll").exists())
+
+    def test_wrapper_failure_does_not_block_the_launch(self):
+        process = MagicMock()
+        process.wait.side_effect = subprocess.TimeoutExpired("umu-run", 3)
+        service = MagicMock()
+        service.runner.popen.return_value = process
+
+        with mock.patch("minigalaxy.launcher.get_compat_service", return_value=service), \
+                mock.patch.object(launcher, "watch_game_process"), \
+                mock.patch.object(launcher.wrappers, "apply_bypass", side_effect=OSError("nope")):
+            error = launcher.start_game(self._game(True), self._command())
+
+        self.assertEqual("", error)
+        service.runner.popen.assert_called_once()
 
 
 class LaunchCommandConfigTest(TestCase):

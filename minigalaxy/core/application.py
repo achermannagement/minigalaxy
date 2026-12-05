@@ -132,6 +132,12 @@ class MinigalaxyApplication:
         """
         return self.games.game_compat_runtime(game_id)
 
+    def set_game_wrapper_bypass(self, game_id: int, enabled: bool) -> Future:
+        return self._submit(self.games.set_game_wrapper_bypass, game_id, enabled)
+
+    def game_wrapper_bypass(self, game_id: int) -> bool:
+        return self.games.game_wrapper_bypass(game_id)
+
     def migrate(self, legacy_root: str | Path | None = None,
                 target_root: str | Path | None = None, dry_run: bool = False) -> Future:
         return self._submit(self._migrate, legacy_root, target_root, dry_run)

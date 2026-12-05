@@ -23,6 +23,7 @@ from minigalaxy.tui.screens.game_options import GameOptionsScreen
 from minigalaxy.tui.screens.preferences import PreferencesScreen
 from minigalaxy.tui.widgets.game_list import GameListView
 from minigalaxy.tui.widgets.progress import ProgressView
+from textual.widgets import Checkbox
 
 
 class FakeConfig:
@@ -44,6 +45,7 @@ class FakeCoreApplication:
         self.config = FakeConfig()
         self.commands: list[tuple] = []
         self.game_runtimes: dict[int, tuple[str, str]] = {}
+        self.game_bypass: dict[int, bool] = {}
         self.compatibility = mock.MagicMock()
         self.compatibility.runtime_choices.return_value = [
             FakeRuntime("GE-Proton", "GE-Proton (latest)", "GE-Proton"),
@@ -106,6 +108,13 @@ class FakeCoreApplication:
     def set_game_compat_runtime(self, game_id: int, name: str, path: str = ""):
         self.game_runtimes[game_id] = (name, path)
         return self._record("set_game_compat_runtime", game_id, name, path)
+
+    def game_wrapper_bypass(self, game_id: int) -> bool:
+        return self.game_bypass.get(game_id, False)
+
+    def set_game_wrapper_bypass(self, game_id: int, enabled: bool):
+        self.game_bypass[game_id] = enabled
+        return self._record("set_game_wrapper_bypass", game_id, enabled)
 
 
 class TuiFrontendTests(unittest.IsolatedAsyncioTestCase):
@@ -252,7 +261,10 @@ class TuiFrontendTests(unittest.IsolatedAsyncioTestCase):
             await self._settle(pilot)
 
         self.assertEqual(
-            [("set_game_compat_runtime", 1, "custom", "/builds/GE-Proton10-34")],
+            [
+                ("set_game_compat_runtime", 1, "custom", "/builds/GE-Proton10-34"),
+                ("set_game_wrapper_bypass", 1, False),
+            ],
             self.core.commands,
         )
 
@@ -268,7 +280,33 @@ class TuiFrontendTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("ctrl+s")
             await self._settle(pilot)
 
-        self.assertEqual([("set_game_compat_runtime", 1, "", "")], self.core.commands)
+        self.assertEqual(
+            [("set_game_compat_runtime", 1, "", ""), ("set_game_wrapper_bypass", 1, False)],
+            self.core.commands,
+        )
+
+    async def test_dgvoodoo_bypass_is_saved(self) -> None:
+        async with self.frontend.run_test() as pilot:
+            await self._settle(pilot)
+            await pilot.press("s")
+            await self._settle(pilot)
+            screen = self.frontend.screen
+            screen.query_one("#bypass", Checkbox).value = True
+            await self._settle(pilot)
+            await pilot.press("ctrl+s")
+            await self._settle(pilot)
+
+        self.assertIn(("set_game_wrapper_bypass", 1, True), self.core.commands)
+        self.assertTrue(self.core.game_bypass[1])
+
+    async def test_dgvoodoo_bypass_is_preselected(self) -> None:
+        self.core.game_bypass[1] = True
+        async with self.frontend.run_test() as pilot:
+            await self._settle(pilot)
+            await pilot.press("s")
+            await self._settle(pilot)
+            screen = self.frontend.screen
+            self.assertTrue(screen.query_one("#bypass", Checkbox).value)
 
     async def test_options_without_a_selected_game_only_notifies(self) -> None:
         async with self.frontend.run_test() as pilot:

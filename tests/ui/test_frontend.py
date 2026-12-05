@@ -211,6 +211,11 @@ class FrontendTestCase(TestCase):
         frontend_obj._dispatch("game_runtime", game_id=5, name="custom", path="/builds/x")
         application.set_game_compat_runtime.assert_called_once_with(5, "custom", "/builds/x")
 
+    def test_bypass_dispatch_reaches_core(self):
+        application, frontend_obj = self.make_frontend()
+        frontend_obj._dispatch("game_bypass", game_id=5, enabled=True)
+        application.set_game_wrapper_bypass.assert_called_once_with(5, True)
+
     def test_game_options_action_opens_a_dialog(self):
         application, frontend_obj = self.make_frontend()
         application.game_compat_runtime.return_value = ("custom", "/builds/x")
@@ -565,3 +570,22 @@ class GameOptionsDialogTest(TestCase):
         dialog._on_path_changed()
 
         dispatch.assert_not_called()
+
+    def test_bypass_switch_is_preselected(self):
+        dialog = game_options.GameOptionsDialog(
+            MagicMock(), 7, "Alpha", game_option_runtimes(), ("", ""), bypass=True
+        )
+        self.addCleanup(dialog.close)
+        dialog.bypass_row.set_active.assert_called_with(True)
+
+    def test_bypass_defaults_to_off(self):
+        self._dialog().bypass_row.set_active.assert_called_with(False)
+
+    def test_toggling_bypass_dispatches_it(self):
+        dispatch = MagicMock()
+        dialog = self._dialog(dispatch=dispatch)
+        dialog.bypass_row.get_active.return_value = True
+
+        dialog._on_bypass_changed()
+
+        dispatch.assert_called_once_with("game_bypass", game_id=7, enabled=True)

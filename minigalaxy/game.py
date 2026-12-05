@@ -17,6 +17,7 @@ class InfoKey(str, Enum):
     COMPAT = "compat"
     COMPAT_RUNTIME = "compat_runtime"
     COMPAT_RUNTIME_PATH = "compat_runtime_path"
+    BYPASS_DGVOODOO = "bypass_dgvoodoo"
     CUSTOM_WINE = "custom_wine"
     HIDE_GAME = "hide_game"
     MANGOHUD = "use_mangohud"

@@ -17,6 +17,12 @@
             <property name="title" translatable="yes">Custom runtime path</property>
           </object>
         </child>
+        <child>
+          <object class="AdwSwitchRow" id="bypass_row">
+            <property name="title" translatable="yes">Bypass dgVoodoo</property>
+            <property name="subtitle" translatable="yes">Moves the bundled dgVoodoo DLLs aside so Wine's own DirectDraw is used. Applied the next time the game is launched.</property>
+          </object>
+        </child>
       </object>
     </child>
   </object>

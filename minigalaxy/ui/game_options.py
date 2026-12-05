@@ -22,7 +22,7 @@ __all__ = [
 
 
 class GameOptionsDialog:
-    def __init__(self, dispatch, game_id, game_name, choices, current):
+    def __init__(self, dispatch, game_id, game_name, choices, current, bypass=False):
         self._dispatch = dispatch
         self._game_id = game_id
         self._loading = True
@@ -32,11 +32,13 @@ class GameOptionsDialog:
         self.page = builder.get_object("game_options_page")
         self.runtime_row = builder.get_object("runtime_row")
         self.path_row = builder.get_object("runtime_path_row")
+        self.bypass_row = builder.get_object("bypass_row")
 
         self.runtime_row.set_model(Gtk.StringList.new([entry[2] for entry in self._selections]))
         key, path = current
         index = selection_index(self._selections, key, path)
         self.runtime_row.set_selected(index)
+        self.bypass_row.set_active(bool(bypass))
         if path:
             self.path_row.set_text(path)
         self._update_path_visibility(index)
@@ -44,6 +46,7 @@ class GameOptionsDialog:
 
         self.runtime_row.connect("notify::selected", self._on_runtime_changed)
         self.path_row.connect("notify::text", self._on_path_changed)
+        self.bypass_row.connect("notify::active", self._on_bypass_changed)
 
         self.dialog = Adw.PreferencesDialog()
         self.dialog.set_title(game_name or _("Game options"))
@@ -84,4 +87,11 @@ class GameOptionsDialog:
             game_id=self._game_id,
             name=CUSTOM_KEY,
             path=self.path_row.get_text(),
+        )
+
+    def _on_bypass_changed(self, *_args) -> None:
+        if self._loading:
+            return
+        self._dispatch(
+            "game_bypass", game_id=self._game_id, enabled=self.bypass_row.get_active()
         )

@@ -161,6 +161,10 @@ class GtkFrontend:
             )
         if action == "game_options":
             return self._open_game_options(game_id)
+        if action == "game_bypass":
+            return self.application.set_game_wrapper_bypass(
+                game_id, options.get("enabled", False)
+            )
         if action == "runtime":
             return self.application.set_compat_runtime(
                 options.get("name", ""), options.get("path", "")
@@ -227,7 +231,14 @@ class GtkFrontend:
         dialog = self.game_options.get(game_id)
         if dialog is not None:
             dialog.close()
-        dialog = GameOptionsDialog(self._dispatch, game_id, name, choices, current)
+        dialog = GameOptionsDialog(
+            self._dispatch,
+            game_id,
+            name,
+            choices,
+            current,
+            bypass=bool(self.application.game_wrapper_bypass(game_id)),
+        )
         self.game_options[game_id] = dialog
         dialog.present(self._parent())
         return dialog

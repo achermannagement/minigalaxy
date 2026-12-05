@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from minigalaxy import Platform
 from minigalaxy.compat import CompatError, CompatibilityService, UmuCommand
+from minigalaxy.compat import wrappers
 from minigalaxy.constants import (
     BINARY_NAMES_TO_IGNORE,
     GAME_OUTPUT_TAIL_LINES,
@@ -45,19 +46,10 @@ def start_game(game, execute_command: LaunchCommand, on_exit=None) -> str:
     It is only wired up when the launch looks successful, so a failure detected here
     is never reported twice.
     """
-    error_message = ""
-    process = None
     started_at = time.monotonic()
     service = get_compat_service()
-    if not execute_command:
-        error_message = "Cannot launch game, because no command to execute was specified"
-    if not error_message:
-        try:
-            service.require_supported(game)
-        except CompatError as error:
-            error_message = str(error)
-    if not error_message:
-        error_message = set_fps_display(game)
+    error_message = _prepare_launch(game, execute_command, service)
+    process = None
     if not error_message:
         error_message, process = run_game_subprocess(game, execute_command, service)
     if not error_message:
@@ -68,6 +60,21 @@ def start_game(game, execute_command: LaunchCommand, on_exit=None) -> str:
         logging.error(_("Failed to start {}:").format(game.name))
         logging.error("Cause of error: %s", error_message)
     return error_message
+
+
+def _prepare_launch(game, execute_command, service) -> str:
+    """Everything that must succeed before a process is spawned."""
+    if not execute_command:
+        return "Cannot launch game, because no command to execute was specified"
+    try:
+        service.require_supported(game)
+    except CompatError as error:
+        return str(error)
+    error_message = set_fps_display(game)
+    if error_message:
+        return error_message
+    apply_wrapper_bypass(game, execute_command)
+    return ""
 
 
 def get_execute_commands(game) -> list[LaunchCommand]:
@@ -183,6 +190,28 @@ def set_fps_display(game):
         os.environ["GALLIUM_HUD"] = ""
         os.environ["VK_INSTANCE_LAYERS"] = ""
     return ""
+
+
+def apply_wrapper_bypass(game, launch_command: LaunchCommand) -> None:
+    """Make the install directory match the game's dgVoodoo bypass setting.
+
+    Runs on every launch so the setting is reconciled in both directions and a game
+    update that reinstates the wrapper DLLs is handled without the user noticing.
+    """
+    executable = getattr(launch_command, "executable", "")
+    directory = os.path.dirname(executable)
+    if not directory:
+        return
+    enabled = bool(game.get_info(InfoKey.BYPASS_DGVOODOO))
+    try:
+        moved, restored = wrappers.apply_bypass(directory, enabled)
+    except OSError:
+        logging.exception("Could not reconcile the dgVoodoo bypass for %s", game.name)
+        return
+    if moved:
+        logging.info("Disabled dgVoodoo for %s: %s", game.name, ", ".join(moved))
+    if restored:
+        logging.info("Re-enabled dgVoodoo for %s: %s", game.name, ", ".join(restored))
 
 
 def run_game_subprocess(game, launch_command: LaunchCommand, service: CompatibilityService = None):
@@ -312,6 +341,9 @@ def _report_exit(on_exit, returncode, elapsed, output) -> None:
 
 
 def _launch_command(umu_command: UmuCommand, name: str, working_dir: str = "") -> LaunchCommand:
-    launch_command = LaunchCommand(name=name, command=umu_command.command, working_dir=working_dir)
+    executable = umu_command.command[1] if len(umu_command.command) > 1 else ""
+    launch_command = LaunchCommand(
+        name=name, command=umu_command.command, working_dir=working_dir, executable=executable
+    )
     launch_command.env = umu_command.env
     return launch_command

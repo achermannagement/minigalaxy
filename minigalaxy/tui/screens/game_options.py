@@ -6,7 +6,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, Select, Static
+from textual.widgets import Button, Checkbox, Input, Label, Select, Static
 
 from minigalaxy.compat.selection import build_selections, selection_index
 
@@ -57,6 +57,15 @@ class GameOptionsScreen(ModalScreen[None]):
         except Exception:
             return ("", "")
 
+    def _bypass_enabled(self) -> bool:
+        reader = getattr(self._application(), "game_wrapper_bypass", None)
+        if not callable(reader):
+            return False
+        try:
+            return bool(reader(self.game_id))
+        except Exception:
+            return False
+
     def compose(self) -> ComposeResult:
         self._selections = build_selections(self._choices())
         key, path = self._current()
@@ -69,6 +78,11 @@ class GameOptionsScreen(ModalScreen[None]):
             yield Select(options, value=index, allow_blank=False, id="runtime")
             yield Label("Runtime path (custom installs)")
             yield Input(value=path, placeholder="/path/to/runtime", id="runtime-path")
+            yield Checkbox(
+                "Bypass dgVoodoo (applied on next launch)",
+                value=self._bypass_enabled(),
+                id="bypass",
+            )
             with Vertical():
                 yield Button("Save", id="save", variant="primary")
                 yield Button("Cancel", id="cancel")
@@ -92,12 +106,13 @@ class GameOptionsScreen(ModalScreen[None]):
         key, path, _label = self._selections[index] if 0 <= index < len(self._selections) else ("", "", "")
         if key == self._selections[-1][0] and index == len(self._selections) - 1:
             path = self.query_one("#runtime-path", Input).value.strip()
+        name = self.game_name or self.game_id
         self.app.run_command(
-            "set_game_compat_runtime",
-            f"Saving compatibility for {self.game_name or self.game_id}",
-            self.game_id,
-            key,
-            path,
+            "set_game_compat_runtime", f"Saving compatibility for {name}", self.game_id, key, path
+        )
+        bypass = self.query_one("#bypass", Checkbox).value
+        self.app.run_command(
+            "set_game_wrapper_bypass", f"Saving compatibility for {name}", self.game_id, bypass
         )
         self.dismiss(None)
 

@@ -15,6 +15,9 @@ class LaunchCommand:
     name: str
     command: list[str]
     working_dir: str = ""
+    # The game executable, kept apart from `command` because that list gets prefixed
+    # with runners and `env` assignments by apply_game_launch_config.
+    executable: str = ""
 
     def apply_game_launch_config(self, game: Game) -> None:
         if game.get_info(InfoKey.GAMEMODE) is True:
