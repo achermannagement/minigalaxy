@@ -22,10 +22,11 @@ __all__ = [
 
 
 class GameOptionsDialog:
-    def __init__(self, dispatch, game_id, game_name, choices, current, bypass=False):
+    def __init__(self, dispatch, game_id, game_name, choices, current, bypass=False, variables=""):
         self._dispatch = dispatch
         self._game_id = game_id
         self._loading = True
+        self._initial_variables = (variables or "").strip()
         self._selections = build_selections(choices)
 
         builder = load_builder("game_options.ui")
@@ -33,6 +34,7 @@ class GameOptionsDialog:
         self.runtime_row = builder.get_object("runtime_row")
         self.path_row = builder.get_object("runtime_path_row")
         self.bypass_row = builder.get_object("bypass_row")
+        self.variables_row = builder.get_object("variables_row")
 
         self.runtime_row.set_model(Gtk.StringList.new([entry[2] for entry in self._selections]))
         key, path = current
@@ -41,6 +43,8 @@ class GameOptionsDialog:
         self.bypass_row.set_active(bool(bypass))
         if path:
             self.path_row.set_text(path)
+        if variables:
+            self.variables_row.set_text(variables)
         self._update_path_visibility(index)
         self._loading = False
 
@@ -51,6 +55,9 @@ class GameOptionsDialog:
         self.dialog = Adw.PreferencesDialog()
         self.dialog.set_title(game_name or _("Game options"))
         self.dialog.add(self.page)
+        # Variables are saved on close rather than per keystroke: every prefix of a
+        # variable list is invalid, and each save is validated.
+        self.dialog.connect("closed", self._save_variables)
 
     def present(self, parent) -> None:
         self.dialog.present(parent)
@@ -95,3 +102,9 @@ class GameOptionsDialog:
         self._dispatch(
             "game_bypass", game_id=self._game_id, enabled=self.bypass_row.get_active()
         )
+
+    def _save_variables(self, *_args) -> None:
+        value = self.variables_row.get_text().strip()
+        if value == self._initial_variables:
+            return
+        self._dispatch("game_variables", game_id=self._game_id, value=value)

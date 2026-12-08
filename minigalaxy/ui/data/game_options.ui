@@ -25,5 +25,16 @@
         </child>
       </object>
     </child>
+    <child>
+      <object class="AdwPreferencesGroup">
+        <property name="title" translatable="yes">Launch environment</property>
+        <property name="description" translatable="yes">Space separated NAME=value assignments exported before the game starts, for example DXVK_HUD=fps. Applied the next time the game is launched.</property>
+        <child>
+          <object class="AdwEntryRow" id="variables_row">
+            <property name="title" translatable="yes">Variables</property>
+          </object>
+        </child>
+      </object>
+    </child>
   </object>
 </interface>

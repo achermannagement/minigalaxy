@@ -648,6 +648,25 @@ class GameService:
         state = self._state(game_id)
         self.events.publish(GameStateChanged(game_id, state.state))
 
+    def game_variables(self, game_id: int) -> str:
+        """Return this game's extra environment assignments, or "" when it has none."""
+        return str(self._require_game(game_id).get_info(InfoKey.VARIABLES) or "")
+
+    def set_game_variables(self, game_id: int, variables: str) -> None:
+        """Store extra environment variables, or clear them when the text is empty."""
+        game = self._require_game(game_id)
+        text = (variables or "").strip()
+        if text:
+            self._validate_variables(text)
+
+        game.set_info(InfoKey.VARIABLES, text or None)
+
+        state = self._state(game_id)
+        self.events.publish(GameStateChanged(game_id, state.state))
+
+        if getattr(self.config, "create_applications_file", False):
+            self._rewrite_applications_file(game)
+
     def _validate_game_runtime(self, runtime: str, path: str) -> None:
         """Fail before writing an override that cannot be resolved."""
         from minigalaxy.compat.runtime import RuntimeSelection, resolve_runtime
@@ -655,6 +674,16 @@ class GameService:
         try:
             resolve_runtime(RuntimeSelection(runtime or "custom", path))
         except Exception as error:
+            raise RuntimeError(str(error)) from error
+
+    @staticmethod
+    def _validate_variables(text: str) -> None:
+        """Fail before storing text that `env` would read as a program name."""
+        from minigalaxy.launch_command import parse_variables
+
+        try:
+            parse_variables(text)
+        except ValueError as error:
             raise RuntimeError(str(error)) from error
 
     def _rewrite_applications_file(self, game) -> None:

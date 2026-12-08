@@ -66,6 +66,15 @@ class GameOptionsScreen(ModalScreen[None]):
         except Exception:
             return False
 
+    def _variables(self) -> str:
+        reader = getattr(self._application(), "game_variables", None)
+        if not callable(reader):
+            return ""
+        try:
+            return str(reader(self.game_id) or "")
+        except Exception:
+            return ""
+
     def compose(self) -> ComposeResult:
         self._selections = build_selections(self._choices())
         key, path = self._current()
@@ -82,6 +91,12 @@ class GameOptionsScreen(ModalScreen[None]):
                 "Bypass dgVoodoo (applied on next launch)",
                 value=self._bypass_enabled(),
                 id="bypass",
+            )
+            yield Label("Variables (NAME=value, space separated)")
+            yield Input(
+                value=self._variables(),
+                placeholder="DXVK_HUD=fps",
+                id="variables",
             )
             with Vertical():
                 yield Button("Save", id="save", variant="primary")
@@ -113,6 +128,10 @@ class GameOptionsScreen(ModalScreen[None]):
         bypass = self.query_one("#bypass", Checkbox).value
         self.app.run_command(
             "set_game_wrapper_bypass", f"Saving compatibility for {name}", self.game_id, bypass
+        )
+        variables = self.query_one("#variables", Input).value.strip()
+        self.app.run_command(
+            "set_game_variables", f"Saving compatibility for {name}", self.game_id, variables
         )
         self.dismiss(None)
 

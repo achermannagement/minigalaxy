@@ -165,6 +165,8 @@ class GtkFrontend:
             return self.application.set_game_wrapper_bypass(
                 game_id, options.get("enabled", False)
             )
+        if action == "game_variables":
+            return self.application.set_game_variables(game_id, options.get("value", ""))
         if action == "runtime":
             return self.application.set_compat_runtime(
                 options.get("name", ""), options.get("path", "")
@@ -238,6 +240,7 @@ class GtkFrontend:
             choices,
             current,
             bypass=bool(self.application.game_wrapper_bypass(game_id)),
+            variables=self.application.game_variables(game_id),
         )
         self.game_options[game_id] = dialog
         dialog.present(self._parent())

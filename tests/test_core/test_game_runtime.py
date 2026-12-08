@@ -9,6 +9,7 @@ from minigalaxy.core.games import GameService
 from minigalaxy.core.state import State
 from minigalaxy.core.store import ApplicationStore
 from minigalaxy.game import Game, InfoKey
+from minigalaxy.launch_command import parse_variables
 from minigalaxy.launcher import GameExit
 
 
@@ -160,6 +161,55 @@ class WrapperBypassSettingTest(GameRuntimeTestBase):
     def test_it_does_not_disturb_the_runtime_override(self):
         self.service.set_game_compat_runtime(1, "custom", "/builds/x")
         self.service.set_game_wrapper_bypass(1, True)
+
+        self.assertEqual(("custom", "/builds/x"), self.service.game_compat_runtime(1))
+
+
+class GameVariablesSettingTest(GameRuntimeTestBase):
+    def test_default_is_empty(self):
+        self.assertEqual("", self.service.game_variables(1))
+
+    def test_assignments_are_stored_and_published(self):
+        self.service.set_game_variables(1, "__GL_ExtensionStringVersion=17700")
+        self.bus.wait_for_idle(timeout=5)
+
+        self.assertEqual("__GL_ExtensionStringVersion=17700", self.service.game_variables(1))
+        self.assertIn(GameStateChanged, [type(event) for event in self.events])
+
+    def test_several_assignments_survive_round_trip(self):
+        self.service.set_game_variables(1, 'FOO=1 BAR="two words"')
+
+        self.assertEqual(
+            ["FOO=1", "BAR=two words"], parse_variables(self.service.game_variables(1))
+        )
+
+    def test_an_env_prefix_is_accepted(self):
+        self.service.set_game_variables(1, "env FOO=1")
+
+        self.assertEqual("env FOO=1", self.service.game_variables(1))
+
+    def test_clearing_removes_the_key(self):
+        self.service.set_game_variables(1, "FOO=1")
+        self.service.set_game_variables(1, "  ")
+
+        self.assertEqual("", self.service.game_variables(1))
+        self.assertNotIn(InfoKey.VARIABLES.value, self.game.load_minigalaxy_info_json())
+
+    def test_a_stray_word_is_rejected_before_it_is_stored(self):
+        with self.assertRaises(RuntimeError):
+            self.service.set_game_variables(1, "FOO=1 rm -rf /")
+
+        self.assertEqual("", self.service.game_variables(1))
+
+    def test_unbalanced_quotes_are_rejected(self):
+        with self.assertRaises(RuntimeError):
+            self.service.set_game_variables(1, 'FOO="unclosed')
+
+        self.assertEqual("", self.service.game_variables(1))
+
+    def test_it_does_not_disturb_the_runtime_override(self):
+        self.service.set_game_compat_runtime(1, "custom", "/builds/x")
+        self.service.set_game_variables(1, "FOO=1")
 
         self.assertEqual(("custom", "/builds/x"), self.service.game_compat_runtime(1))
 

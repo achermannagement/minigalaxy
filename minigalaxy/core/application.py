@@ -138,6 +138,13 @@ class MinigalaxyApplication:
     def game_wrapper_bypass(self, game_id: int) -> bool:
         return self.games.game_wrapper_bypass(game_id)
 
+    def set_game_variables(self, game_id: int, variables: str) -> Future:
+        return self._submit(self.games.set_game_variables, game_id, variables)
+
+    def game_variables(self, game_id: int) -> str:
+        """Read a game's launch variables, synchronously for the same reason as the runtime."""
+        return self.games.game_variables(game_id)
+
     def migrate(self, legacy_root: str | Path | None = None,
                 target_root: str | Path | None = None, dry_run: bool = False) -> Future:
         return self._submit(self._migrate, legacy_root, target_root, dry_run)

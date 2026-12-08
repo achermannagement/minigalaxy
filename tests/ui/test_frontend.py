@@ -216,15 +216,23 @@ class FrontendTestCase(TestCase):
         frontend_obj._dispatch("game_bypass", game_id=5, enabled=True)
         application.set_game_wrapper_bypass.assert_called_once_with(5, True)
 
+    def test_variables_dispatch_reaches_core(self):
+        application, frontend_obj = self.make_frontend()
+        frontend_obj._dispatch("game_variables", game_id=5, value="__GL_ExtensionStringVersion=17700")
+        application.set_game_variables.assert_called_once_with(5, "__GL_ExtensionStringVersion=17700")
+
     def test_game_options_action_opens_a_dialog(self):
         application, frontend_obj = self.make_frontend()
         application.game_compat_runtime.return_value = ("custom", "/builds/x")
+        application.game_variables.return_value = "FOO=1"
         application.compatibility.runtime_choices.return_value = []
         frontend_obj.window = MagicMock()
 
         dialog = frontend_obj._dispatch("game_options", game_id=5)
 
         application.game_compat_runtime.assert_called_once_with(5)
+        application.game_variables.assert_called_once_with(5)
+        dialog.variables_row.set_text.assert_called_once_with("FOO=1")
         self.assertIsNotNone(dialog)
         self.assertIs(dialog, frontend_obj.game_options[5])
 
@@ -580,6 +588,48 @@ class GameOptionsDialogTest(TestCase):
 
     def test_bypass_defaults_to_off(self):
         self._dialog().bypass_row.set_active.assert_called_with(False)
+
+    def test_stored_variables_are_preselected(self):
+        dialog = game_options.GameOptionsDialog(
+            MagicMock(), 7, "Alpha", game_option_runtimes(), ("", ""), variables="FOO=1"
+        )
+        self.addCleanup(dialog.close)
+
+        dialog.variables_row.set_text.assert_called_with("FOO=1")
+
+    def test_no_variables_leave_the_entry_empty(self):
+        self._dialog().variables_row.set_text.assert_not_called()
+
+    def test_closing_saves_changed_variables(self):
+        dispatch = MagicMock()
+        dialog = self._dialog(dispatch=dispatch)
+        dialog.variables_row.get_text.return_value = "__GL_ExtensionStringVersion=17700\n"
+
+        dialog._save_variables()
+
+        dispatch.assert_called_once_with(
+            "game_variables", game_id=7, value="__GL_ExtensionStringVersion=17700"
+        )
+
+    def test_closing_without_changes_writes_nothing(self):
+        dispatch = MagicMock()
+        dialog = game_options.GameOptionsDialog(
+            dispatch, 7, "Alpha", game_option_runtimes(), ("", ""), variables="FOO=1"
+        )
+        self.addCleanup(dialog.close)
+        dialog.variables_row.get_text.return_value = "FOO=1"
+
+        dialog._save_variables()
+
+        dispatch.assert_not_called()
+
+    def test_variables_are_not_saved_while_typing(self):
+        dispatch = MagicMock()
+        dialog = self._dialog(dispatch=dispatch)
+        dialog.variables_row.get_text.return_value = "FOO"  # an invalid prefix
+
+        dialog.dialog.connect.assert_any_call("closed", dialog._save_variables)
+        dispatch.assert_not_called()
 
     def test_toggling_bypass_dispatches_it(self):
         dispatch = MagicMock()

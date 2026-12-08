@@ -10,6 +10,23 @@ def _is_env_assignment(token: str) -> bool:
     return bool(separator) and name.isidentifier()
 
 
+def parse_variables(text: str) -> list[str]:
+    """Split extra environment variables into `NAME=value` assignments.
+
+    The launch command is prefixed with `env`, so a token that is not an assignment
+    would be executed as a program instead of being exported.
+    """
+    tokens = shlex.split(text)
+    if tokens and tokens[0] == "env":
+        tokens = tokens[1:]
+    invalid = [token for token in tokens if not _is_env_assignment(token)]
+    if invalid:
+        raise ValueError(
+            "Expected space separated NAME=value assignments, found \"{}\"".format(invalid[0])
+        )
+    return tokens
+
+
 @dataclass
 class LaunchCommand:
     name: str

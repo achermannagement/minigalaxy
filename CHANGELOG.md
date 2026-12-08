@@ -4,6 +4,7 @@
 - Add a Textual terminal frontend for the main library flows
 - Introduce a headless core with an XDG-aware paths module and automatic migration from 1.x
 - Run Windows games through UMU, with all games treated as Windows games
+- Set per-game compatibility runtimes and launch environment variables from the game options
 - Add a local scripts/check.sh for lint and unit tests
 
 **1.4.3**

@@ -23,7 +23,7 @@ from minigalaxy.tui.screens.game_options import GameOptionsScreen
 from minigalaxy.tui.screens.preferences import PreferencesScreen
 from minigalaxy.tui.widgets.game_list import GameListView
 from minigalaxy.tui.widgets.progress import ProgressView
-from textual.widgets import Checkbox
+from textual.widgets import Checkbox, Input
 
 
 class FakeConfig:
@@ -46,6 +46,7 @@ class FakeCoreApplication:
         self.commands: list[tuple] = []
         self.game_runtimes: dict[int, tuple[str, str]] = {}
         self.game_bypass: dict[int, bool] = {}
+        self.game_env: dict[int, str] = {}
         self.compatibility = mock.MagicMock()
         self.compatibility.runtime_choices.return_value = [
             FakeRuntime("GE-Proton", "GE-Proton (latest)", "GE-Proton"),
@@ -115,6 +116,13 @@ class FakeCoreApplication:
     def set_game_wrapper_bypass(self, game_id: int, enabled: bool):
         self.game_bypass[game_id] = enabled
         return self._record("set_game_wrapper_bypass", game_id, enabled)
+
+    def game_variables(self, game_id: int) -> str:
+        return self.game_env.get(game_id, "")
+
+    def set_game_variables(self, game_id: int, variables: str):
+        self.game_env[game_id] = variables
+        return self._record("set_game_variables", game_id, variables)
 
 
 class TuiFrontendTests(unittest.IsolatedAsyncioTestCase):
@@ -264,6 +272,7 @@ class TuiFrontendTests(unittest.IsolatedAsyncioTestCase):
             [
                 ("set_game_compat_runtime", 1, "custom", "/builds/GE-Proton10-34"),
                 ("set_game_wrapper_bypass", 1, False),
+                ("set_game_variables", 1, ""),
             ],
             self.core.commands,
         )
@@ -281,7 +290,11 @@ class TuiFrontendTests(unittest.IsolatedAsyncioTestCase):
             await self._settle(pilot)
 
         self.assertEqual(
-            [("set_game_compat_runtime", 1, "", ""), ("set_game_wrapper_bypass", 1, False)],
+            [
+                ("set_game_compat_runtime", 1, "", ""),
+                ("set_game_wrapper_bypass", 1, False),
+                ("set_game_variables", 1, ""),
+            ],
             self.core.commands,
         )
 
@@ -307,6 +320,31 @@ class TuiFrontendTests(unittest.IsolatedAsyncioTestCase):
             await self._settle(pilot)
             screen = self.frontend.screen
             self.assertTrue(screen.query_one("#bypass", Checkbox).value)
+
+    async def test_launch_variables_are_saved(self) -> None:
+        async with self.frontend.run_test() as pilot:
+            await self._settle(pilot)
+            await pilot.press("s")
+            await self._settle(pilot)
+            screen = self.frontend.screen
+            screen.query_one("#variables", Input).value = "__GL_ExtensionStringVersion=17700"
+            await self._settle(pilot)
+            await pilot.press("ctrl+s")
+            await self._settle(pilot)
+
+        self.assertIn(
+            ("set_game_variables", 1, "__GL_ExtensionStringVersion=17700"), self.core.commands
+        )
+        self.assertEqual("__GL_ExtensionStringVersion=17700", self.core.game_env[1])
+
+    async def test_launch_variables_are_preselected(self) -> None:
+        self.core.game_env[1] = "FOO=1"
+        async with self.frontend.run_test() as pilot:
+            await self._settle(pilot)
+            await pilot.press("s")
+            await self._settle(pilot)
+            screen = self.frontend.screen
+            self.assertEqual("FOO=1", screen.query_one("#variables", Input).value)
 
     async def test_options_without_a_selected_game_only_notifies(self) -> None:
         async with self.frontend.run_test() as pilot:
