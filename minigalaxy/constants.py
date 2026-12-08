@@ -122,6 +122,11 @@ DOWNLOAD_RETRY_DELAY = 3
 API_CONNECT_TIMEOUT = 15
 API_READ_TIMEOUT = 30
 
+# After a transport failure, further metadata requests fail immediately for this long
+# instead of each retrying a dead network. A single request is let through once it
+# elapses, so a restored connection is picked up without user action.
+API_OFFLINE_BACKOFF_SECONDS = 30
+
 # A launch is probed for this many seconds before it is considered started. Wrappers
 # such as umu-run need much longer than this to map a window, so this only catches
 # failures that happen immediately.

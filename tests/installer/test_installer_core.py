@@ -134,6 +134,24 @@ class InstallCoreCompatibilityTest(TestCase):
             self.assertEqual("", installer.copy_thumbnail(self.game))
         self.assertFalse((self.game_dir / "thumbnail.jpg").exists())
 
+    def test_missing_cached_thumbnail_is_only_logged_for_debugging(self):
+        with mock.patch("minigalaxy.xdg.cache_dir", return_value=self.root / "cache"):
+            with self.assertLogs(level="DEBUG") as captured:
+                installer.copy_thumbnail(self.game)
+
+        output = "\n".join(captured.output)
+        self.assertIn("No cached thumbnail available", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_cached_thumbnail_is_copied(self):
+        cache = self.root / "cache" / "thumbnails"
+        cache.mkdir(parents=True)
+        (cache / f"{self.game.id}.jpg").write_bytes(b"artwork")
+        with mock.patch("minigalaxy.xdg.cache_dir", return_value=self.root / "cache"):
+            self.assertEqual("", installer.copy_thumbnail(self.game))
+
+        self.assertEqual(b"artwork", (self.game_dir / "thumbnail.jpg").read_bytes())
+
     def test_synthetic_uninstall_marker_created(self):
         self.assertEqual("", installer.finalize_install(self.game))
         self.assertTrue((self.game_dir / "unins000.exe").is_file())

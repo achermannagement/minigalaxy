@@ -149,6 +149,27 @@ class TestMigration(TestCase):
         self.assertEqual([], report.copied)
         self.assertEqual(before, _snapshot(self.target))
 
+    def test_artwork_is_copied_into_a_pre_existing_target_directory(self):
+        self._create_legacy_data()
+        target_thumbnails = self.target / "cache" / xdg.APP_ID / "thumbnails"
+        target_thumbnails.mkdir(parents=True)
+
+        report = migration.migrate(self.legacy, self.target)
+
+        self.assertEqual(b"artwork", (target_thumbnails / "123.jpg").read_bytes())
+        self.assertIn("cached thumbnails: 1 file(s)", "\n".join(report.copied))
+
+    def test_second_run_restores_missing_artwork(self):
+        self._create_legacy_data()
+        migration.migrate(self.legacy, self.target)
+        thumbnail = self._target_files()["thumbnail"]
+        thumbnail.unlink()
+
+        report = migration.migrate(self.legacy, self.target)
+
+        self.assertEqual(b"artwork", thumbnail.read_bytes())
+        self.assertTrue(any("cached thumbnails" in item for item in report.copied))
+
     def test_dry_run_writes_nothing(self):
         self._create_legacy_data()
         target = self.root / "dry-run-layout"

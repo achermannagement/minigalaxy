@@ -10,6 +10,7 @@ import urllib.parse
 from pathlib import Path
 
 from minigalaxy import Platform
+from minigalaxy.api import ApiUnavailable
 from minigalaxy.constants import STARTUP_WINDOW_SECONDS
 from minigalaxy.game import Game, InfoKey
 from minigalaxy.installer.inventory import InstallerInventory
@@ -142,6 +143,10 @@ class GameService:
             info = _compat.get_download_info(
                 self.api, game, dlc_title=dlc_title, lang=getattr(self.config, "lang", "en")
             )
+        except ApiUnavailable as error:
+            LOGGER.warning("Could not get download info for %s: %s", game.name, error)
+            self.events.publish(Error("Download error", str(error), game_id))
+            return False
         except Exception as error:
             LOGGER.warning("Could not get download info for %s", game.name, exc_info=True)
             self.events.publish(Error("Download error", str(error), game_id))
@@ -573,6 +578,8 @@ class GameService:
                 version = _compat.get_version(self.api, game, gameinfo=info)
                 if game.is_update_available(version):
                     self.transition(game_id, State.UPDATABLE)
+        except ApiUnavailable as error:
+            LOGGER.info("Update check for %s skipped: %s", game.name, error)
         except Exception:
             LOGGER.warning("Update check failed for %s", game.name, exc_info=True)
 
@@ -582,14 +589,22 @@ class GameService:
 
     def check_all_updates(self) -> None:
         for game_id, state in self._all_states():
-            if state.state is State.INSTALLED:
-                self.check_for_updates(game_id)
+            if state.state is not State.INSTALLED:
+                continue
+            if _compat.is_offline(self.api):
+                LOGGER.info("Stopping update checks: GOG is not reachable")
+                return
+            self.check_for_updates(game_id)
 
     def resume_expected_downloads(self) -> None:
         current = list(getattr(self.config, "current_downloads", []))
         for game_id in current:
-            if self.store.get_game(game_id) is not None:
-                self.download_game(game_id)
+            if self.store.get_game(game_id) is None:
+                continue
+            if _compat.is_offline(self.api):
+                LOGGER.info("Stopping download resume: GOG is not reachable")
+                return
+            self.download_game(game_id)
 
     def _all_states(self):
         ids = [view.game_id for view in self.store.snapshot().games]

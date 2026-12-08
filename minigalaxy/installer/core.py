@@ -227,13 +227,16 @@ def finalize_install(game: Game) -> str:
 def copy_thumbnail(game: Game) -> str:
     """Copy cached artwork into the game directory; artwork is optional."""
     new_thumbnail_path = os.path.join(game.install_dir, "thumbnail.jpg")
-    if os.path.isfile(new_thumbnail_path):
+    if os.path.isfile(new_thumbnail_path) or not game.id:
+        return ""
+    cached_thumbnail = os.path.join(xdg.cache_dir(), "thumbnails", f"{game.id}.jpg")
+    if not os.path.isfile(cached_thumbnail):
+        logging.debug("No cached thumbnail available for %s", game.name)
         return ""
     try:
-        shutil.copyfile(os.path.join(xdg.cache_dir(), "thumbnails", f"{game.id}.jpg"),
-                        new_thumbnail_path)
+        shutil.copyfile(cached_thumbnail, new_thumbnail_path)
     except OSError:
-        logging.warning("No cached thumbnail available for %s", game.name, exc_info=True)
+        logging.warning("Could not copy the thumbnail for %s", game.name, exc_info=True)
     return ""
 
 

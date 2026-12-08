@@ -12,6 +12,7 @@ from minigalaxy import Platform
 from minigalaxy.config import Config
 from minigalaxy.constants import (
     API_CONNECT_TIMEOUT,
+    API_OFFLINE_BACKOFF_SECONDS,
     API_READ_TIMEOUT,
     IGNORE_GAME_IDS,
 )
@@ -22,7 +23,15 @@ from minigalaxy.game import Game
 API_TIMEOUT = (API_CONNECT_TIMEOUT, API_READ_TIMEOUT)
 
 
-class NoDownloadLinkFound(BaseException):
+class ApiError(Exception):
+    """The request reached GOG but the answer could not be used."""
+
+
+class ApiUnavailable(ApiError):
+    """GOG could not be reached at all."""
+
+
+class NoDownloadLinkFound(ApiError):
     pass
 
 
@@ -38,7 +47,25 @@ class Api:
         self.client_secret = "9d85c43b1482497dbbce61f6e4aa173a433796eeae2ca8c5f6129f2dc4de46d9"
         self.active_token = False
         self.active_token_expiration_time = time.time()
+        self.__unreachable_until = 0.0
         self.conn_check_thpool = ThreadPoolExecutor(max_workers=2)
+
+    def is_offline(self) -> bool:
+        """True while transport failures are being short-circuited."""
+        return time.monotonic() < self.__unreachable_until
+
+    def __record_unreachable(self, url: str) -> None:
+        first_failure = not self.is_offline()
+        self.__unreachable_until = time.monotonic() + API_OFFLINE_BACKOFF_SECONDS
+        if first_failure:
+            logging.error("GOG is not reachable, skipping further metadata requests for %s "
+                          "seconds. Last request: %s",
+                          API_OFFLINE_BACKOFF_SECONDS, url, exc_info=1)
+
+    def __payload_error(self, action: str) -> ApiError:
+        if self.is_offline():
+            return ApiUnavailable("GOG is not reachable")
+        return ApiError("Unexpected response from GOG ({})".format(action))
 
     # use a method to authenticate, based on the information we have
     # Returns an empty string if no information was entered
@@ -199,6 +226,8 @@ class Api:
 
         request_url = "{}/{}?locale=en-US&expand=downloads,expanded_dlcs".format(self.PRODUCTS_API, str(game.id))
         response = self.__request(request_url)
+        if not response:
+            raise self.__payload_error("store page for {}".format(game.name))
         game.product_info = response
         return response
 
@@ -215,32 +244,42 @@ class Api:
         if dlc_installers:
             installers = dlc_installers
         elif dlc_id:
-            response = self.get_dlc_info(game, dlc_id)
-            installers = response["downloads"]["installers"]
+            dlc = self.get_dlc_info(game, dlc_id)
+            if dlc is None:
+                raise ApiError("Could not find DLC {} for {}".format(dlc_id, game.name))
+            installers = self.__downloads_installers(dlc, game)
         else:
-            response = self.get_info(game)
-            installers = response["downloads"]["installers"]
+            installers = self.__downloads_installers(self.get_info(game), game)
         possible_downloads = [
             installer for installer in installers
-            if installer["os"] == Platform.WINDOWS
+            if installer.get("os") == Platform.WINDOWS
         ]
         if not possible_downloads:
             raise NoDownloadLinkFound("Error: {} with id {} couldn't be installed".format(game.name, game.id))
 
         download_info = possible_downloads[-1]
         for installer in possible_downloads:
-            if installer['language'] == self.config.lang:
+            if installer.get('language') == self.config.lang:
                 download_info = installer
                 break
-            if installer['language'] == "en":
+            if installer.get('language') == "en":
                 download_info = installer
 
         # Return last entry in possible_downloads. This will either be English or the first language in the list
         # This is just a backup, if the preferred language has been found, this part won't execute
         return download_info
 
+    def __downloads_installers(self, product_info: dict, game: Game) -> list:
+        downloads = product_info.get("downloads")
+        if not isinstance(downloads, dict) or "installers" not in downloads:
+            raise self.__payload_error("download links for {}".format(game.name))
+        return downloads["installers"] or []
+
     def get_real_download_link(self, url):
-        return self.__request(url)['downlink']
+        link = self.__request(url).get("downlink")
+        if not link:
+            raise self.__payload_error("download link of {}".format(url))
+        return link
 
     def get_download_file_info(self, url):
         """
@@ -249,21 +288,25 @@ class Api:
         :return: a FileInfo object with md5 set to the md5 or and empty string and size set to the file size or 0
         """
         file_info = FileInfo(md5="", size=0)
-        try:
-            checksum_data = self.__request(url)
-            if 'checksum' in checksum_data.keys() and len(checksum_data['checksum']) > 0:
-                xml_data = self.__get_xml_checksum(checksum_data['checksum'])
-                if "md5" in xml_data.keys() and len(xml_data["md5"]) > 0:
-                    file_info.md5 = xml_data["md5"]
-                if "total_size" in xml_data.keys() and len(xml_data["total_size"]) > 0:
-                    file_info.size = int(xml_data["total_size"])
-        except requests.exceptions.RequestException:
-            logging.error("Couldn't retrieve file info. Encountered HTTP exception: {}", exc_info=1)
+        checksum_url = self.__request(url).get("checksum")
+        if not checksum_url:
+            logging.warning("Couldn't retrieve checksum data for %s. The download cannot be "
+                            "verified, so no size or md5 is recorded.", url)
+            return file_info
 
-        if not file_info.md5:
+        xml_data = self.__get_xml_checksum(checksum_url)
+        if xml_data.get("md5"):
+            file_info.md5 = xml_data["md5"]
+        else:
             logging.warning("Couldn't find md5 in xml checksum data")
 
-        if not file_info.size:
+        if xml_data.get("total_size"):
+            try:
+                file_info.size = int(xml_data["total_size"])
+            except ValueError:
+                logging.warning("Couldn't parse the file size in xml checksum data: %s",
+                                xml_data["total_size"])
+        else:
             logging.warning("Couldn't find file size in xml checksum data")
 
         return file_info
@@ -288,7 +331,7 @@ class Api:
         if not username:
             url = "https://embed.gog.com/userData.json"
             response = self.__request(url)
-            if "username" in response.keys():
+            if isinstance(response, dict) and response.get("username"):
                 username = response["username"]
                 self.config.username = username
         return username
@@ -298,16 +341,16 @@ class Api:
             gameinfo = self.get_info(game)
         version = "0"
         if dlc_name:
-            installers = {}
-            for dlc in gameinfo["expanded_dlcs"]:
-                if dlc["title"] == dlc_name:
-                    installers = dlc["downloads"]["installers"]
+            installers = []
+            for dlc in gameinfo.get("expanded_dlcs", []):
+                if dlc.get("title") == dlc_name:
+                    installers = (dlc.get("downloads") or {}).get("installers") or []
                     break
         else:
-            installers = gameinfo["downloads"]["installers"]
+            installers = (gameinfo.get("downloads") or {}).get("installers") or []
         for installer in installers:
-            if installer["os"] == Platform.WINDOWS:
-                version = installer["version"]
+            if installer.get("os") == Platform.WINDOWS:
+                version = installer.get("version", "0")
                 break
         return version
 
@@ -322,7 +365,7 @@ class Api:
             try:
                 self.session.get(url_to_check, timeout=5)
                 return True
-            except requests.exceptions.ConnectionError:
+            except requests.exceptions.RequestException:
                 return False
 
         for url in urls:
@@ -333,15 +376,42 @@ class Api:
             if thread.cancelled():
                 return False
             results += [thread.result()]
-        return all(results)
+        reachable = all(results)
+        if reachable:
+            self.__unreachable_until = 0.0
+        return reachable
+
+    def __refresh_stored_token(self, url: str) -> str | None:
+        """Return a fresh refresh token, or None when GOG cannot supply one."""
+        try:
+            token = self.__refresh_token(self.config.refresh_token)
+        except requests.exceptions.RequestException:
+            self.__record_unreachable(url)
+            return None
+        if not token:
+            logging.error("GOG did not return a refresh token; keeping the stored one")
+            return None
+        return token
 
     # Make a request with the active token
     def __request(self, url: str = None, params: dict = None) -> dict:
+        """Return the JSON body of a request, or {} when GOG cannot be asked right now.
+
+        Transport failures are logged once and then short-circuited for
+        API_OFFLINE_BACKOFF_SECONDS, so a batch of callers cannot each retry a dead
+        network. Callers that need a payload turn the empty result into an ApiError.
+        """
+        if self.is_offline():
+            logging.debug("Skipping request while GOG is unreachable: %s", url)
+            return {}
+
         # Refresh the token if needed
         if self.active_token_expiration_time < time.time():
             logging.debug("Refreshing token")
-            refresh_token = self.config.refresh_token
-            self.config.refresh_token = self.__refresh_token(refresh_token)
+            token = self.__refresh_stored_token(url)
+            if token is None:
+                return {}
+            self.config.refresh_token = token
 
         # Make the request
         headers = {
@@ -351,10 +421,19 @@ class Api:
         try:
             response = self.session.get(url, headers=headers, params=params, timeout=API_TIMEOUT)
             logging.debug("Request %s, return code %s, response body %s", url, response.status_code, response.text)
-            if response.status_code < 300:
-                result = response.json()
+            status_code = response.status_code
         except requests.exceptions.RequestException:
-            logging.error("Encountered exception while making HTTP request. Request: %s", url, exc_info=1)
+            self.__record_unreachable(url)
+            return result
+
+        self.__unreachable_until = 0.0
+        if status_code < 300:
+            try:
+                result = response.json()
+            except ValueError:
+                logging.error("GOG returned a body that is not JSON. Request: %s", url, exc_info=1)
+        else:
+            logging.warning("GOG returned HTTP %s. Request: %s", status_code, url)
         return result
 
     def __request_gamesdb(self, game: Game):
@@ -362,7 +441,7 @@ class Api:
         try:
             response = self.session.get(request_url, timeout=API_TIMEOUT)
             response_dict = response.json()
-        except (requests.exceptions.ConnectionError, ValueError):
+        except (requests.exceptions.RequestException, ValueError):
             logging.error("Error retrieving game info for gamesdb", exc_info=1)
             response_dict = {}
         return response_dict

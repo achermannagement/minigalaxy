@@ -32,6 +32,12 @@ def check_connectivity(api) -> bool:
     return bool(method())
 
 
+def is_offline(api) -> bool:
+    """True while the API is short-circuiting requests after a transport failure."""
+    method = getattr(api, "is_offline", None)
+    return bool(method()) if method else False
+
+
 def authenticate(api, **kwargs) -> str:
     return call_supported(api.authenticate, **kwargs)
 

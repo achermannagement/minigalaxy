@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, Mock
 import requests
 
 from minigalaxy import Platform
-from minigalaxy.api import Api, NoDownloadLinkFound
+from minigalaxy.api import Api, ApiError, ApiUnavailable, NoDownloadLinkFound
 from minigalaxy.game import Game
 
 
@@ -206,6 +206,125 @@ class TestApiGog(TestCase):
         self.api._Api__request = MagicMock(return_value={"username": "wrong"})
         self.config.username = "test"
         self.assertEqual("test", self.api.get_user_info())
+
+
+class TestApiFailureHandling(TestCase):
+    def setUp(self):
+        self.session = MagicMock()
+        self.config = MagicMock()
+        self.config.lang = "en"
+        self.config.refresh_token = "stored-token"
+        self.api = Api(self.config, self.session)
+        self.api.active_token = True
+        self.api.active_token_expiration_time = time.time() + 10.0
+
+    def _fail_transport(self):
+        self.session.get.side_effect = requests.exceptions.ConnectionError("no dns")
+
+    def _trip_breaker(self):
+        self._fail_transport()
+        with self.assertLogs(level="ERROR"):
+            self.api._Api__request("https://api.gog.com/products/1")
+
+    def test_transport_failure_short_circuits_following_requests(self):
+        self._trip_breaker()
+
+        self.assertTrue(self.api.is_offline())
+        self.session.get.reset_mock()
+        self.assertEqual({}, self.api._Api__request("https://api.gog.com/products/2"))
+        self.session.get.assert_not_called()
+
+    def test_requests_resume_once_the_backoff_elapsed(self):
+        self._trip_breaker()
+        self.api._Api__unreachable_until = 0.0
+        self.assertFalse(self.api.is_offline())
+        self.session.get.reset_mock()
+
+        self.session.get.side_effect = None
+        self.session.get.return_value.status_code = http.HTTPStatus.OK
+        self.session.get.return_value.json.return_value = {"totalPages": 1}
+
+        self.assertEqual({"totalPages": 1}, self.api._Api__request("url"))
+        self.session.get.assert_called_once()
+
+    def test_http_error_status_is_reported_as_a_warning(self):
+        self.session.get.return_value.status_code = http.HTTPStatus.NOT_FOUND
+
+        with self.assertLogs(level="WARNING") as captured:
+            self.assertEqual({}, self.api._Api__request("url"))
+
+        self.assertIn("404", "\n".join(captured.output))
+        self.assertFalse(self.api.is_offline())
+
+    def test_can_connect_clears_the_backoff(self):
+        self.api._Api__unreachable_until = time.monotonic() + 60
+
+        self.assertTrue(self.api.can_connect())
+
+        self.assertFalse(self.api.is_offline())
+
+    def test_get_info_raises_api_unavailable_while_offline(self):
+        self._trip_breaker()
+        game = Game("Test Game", game_id=1)
+
+        with self.assertRaises(ApiUnavailable):
+            self.api.get_info(game)
+
+        self.assertIsNone(game.product_info)
+
+    def test_get_info_raises_api_error_on_an_unexpected_payload(self):
+        self.api._Api__request = MagicMock(return_value={})
+        game = Game("Test Game", game_id=1)
+
+        with self.assertRaises(ApiError) as caught:
+            self.api.get_info(game)
+
+        self.assertNotIsInstance(caught.exception, ApiUnavailable)
+        self.assertIn("Unexpected response", str(caught.exception))
+        self.assertIsNone(game.product_info)
+
+    def test_get_download_info_raises_instead_of_key_error(self):
+        self.api._Api__request = MagicMock(return_value={})
+
+        with self.assertRaises(ApiError) as caught:
+            self.api.get_download_info(Game("Test Game", game_id=1))
+
+        self.assertNotIsInstance(caught.exception, NoDownloadLinkFound)
+
+    def test_no_download_link_found_is_a_normal_exception(self):
+        self.assertIsInstance(NoDownloadLinkFound("no installer"), Exception)
+
+    def test_checksum_failure_logs_a_single_warning(self):
+        self.api._Api__request = MagicMock(return_value={})
+
+        with self.assertLogs(level="WARNING") as captured:
+            file_info = self.api.get_download_file_info("url")
+
+        messages = "\n".join(captured.output)
+        self.assertIn("Couldn't retrieve checksum data", messages)
+        self.assertNotIn("Couldn't find md5", messages)
+        self.assertNotIn("Couldn't find file size", messages)
+        self.assertEqual("", file_info.md5)
+        self.assertEqual(0, file_info.size)
+
+    def test_unreachable_token_refresh_keeps_the_stored_token(self):
+        self.api.active_token_expiration_time = 0.0
+        self._fail_transport()
+
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual({}, self.api._Api__request("url"))
+
+        self.assertEqual("stored-token", self.config.refresh_token)
+        self.assertTrue(self.api.is_offline())
+
+    def test_refresh_response_without_a_token_keeps_the_stored_token(self):
+        self.api.active_token_expiration_time = 0.0
+        self.session.get.return_value.json.return_value = {"error": "invalid_grant"}
+
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual({}, self.api._Api__request("url"))
+
+        self.assertEqual("stored-token", self.config.refresh_token)
 
 
 class TestApiGamesDb(TestCase):

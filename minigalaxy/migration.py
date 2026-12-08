@@ -179,26 +179,37 @@ def _copy_file(source: Path, target: Path, label: str, report: MigrationReport, 
 
 
 def _copy_tree(source: Path, target: Path, label: str, report: MigrationReport, dry_run: bool) -> None:
+    """Copy the files of *source* that *target* does not have yet."""
     if not source.is_dir():
         report.skipped.append(f"{label}: no source directory {source}")
         return
     if source.resolve() == target.resolve():
         report.skipped.append(f"{label}: source and target are the same directory")
         return
-    if target.exists():
-        report.skipped.append(f"{label}: already present at {target}")
+    files = sorted(path for path in source.rglob("*") if path.is_file())
+    missing = [path for path in files if not (target / path.relative_to(source)).exists()]
+    if not missing:
+        report.skipped.append(f"{label}: nothing new to copy into {target}")
         return
     if dry_run:
-        report.copied.append(f"{label}: {source} -> {target}")
+        report.copied.append(f"{label}: {len(missing)} file(s) -> {target}")
         return
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source, target)
-    except OSError as error:
-        report.failed.append(f"{label}: {error}")
-        report.warnings.append(f"Could not copy {label} from {source}")
-        return
-    report.copied.append(f"{label}: {source} -> {target}")
+    copied = 0
+    for source_file in missing:
+        target_file = target / source_file.relative_to(source)
+        try:
+            target_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source_file, target_file)
+        except OSError as error:
+            report.failed.append(f"{label} {source_file.name}: {error}")
+            continue
+        copied += 1
+    if copied:
+        report.copied.append(f"{label}: {copied} file(s) -> {target}")
+    if copied != len(missing):
+        report.warnings.append(
+            f"Could not copy {len(missing) - copied} of the {label} files from {source}"
+        )
 
 
 def _migrate_config(values: dict, target: _TargetPaths, install_root: Path,
@@ -279,18 +290,27 @@ def _write_marker(target: _TargetPaths, legacy_root: Path, cache_root: Path) -> 
     target.marker.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
+def _migrate_artwork(cache_root: Path, target: _TargetPaths, report: MigrationReport,
+                     dry_run: bool) -> None:
+    for name in ARTWORK_DIRS:
+        _copy_tree(cache_root / name, target.cache_dir / name, f"cached {name}", report, dry_run)
+
+
 def migrate(legacy_root: Path | None = None, target_root: Path | None = None,
             dry_run: bool = False) -> MigrationReport:
     """Copy 1.x data into the new XDG layout without touching legacy files."""
     report = MigrationReport(dry_run=dry_run)
     legacy_config_root = _legacy_config_root(legacy_root)
     target = _TargetPaths.from_root(target_root)
+    cache_root = _legacy_cache_root(legacy_config_root, report)
     if target.marker.is_file():
-        report.warnings.append(f"Already migrated (marker {target.marker}); nothing to do.")
+        report.warnings.append(
+            f"Already migrated (marker {target.marker}); repairing missing artwork only."
+        )
         _repair_install_dir(target, legacy_config_root, report, dry_run)
+        _migrate_artwork(cache_root, target, report, dry_run)
         return report
 
-    cache_root = _legacy_cache_root(legacy_config_root, report)
     legacy_config = _read_json(legacy_config_root / "config.json", report)
     install_root = _legacy_install_dir(legacy_config)
 
@@ -299,8 +319,7 @@ def migrate(legacy_root: Path | None = None, target_root: Path | None = None,
     _migrate_config(legacy_config, target, install_root, report, dry_run)
     _migrate_game_state(legacy_config_root / "games", target, install_root, legacy_config, report, dry_run)
     _copy_file(cache_root / "categories.json", target.categories_file, "categories", report, dry_run)
-    for name in ARTWORK_DIRS:
-        _copy_tree(cache_root / name, target.cache_dir / name, f"cached {name}", report, dry_run)
+    _migrate_artwork(cache_root, target, report, dry_run)
     download_source = next((cache_root / name for name in ("download", "downloads")
                             if (cache_root / name).is_dir()), cache_root / "download")
     _copy_tree(download_source, target.download_dir, "kept installers", report, dry_run)
