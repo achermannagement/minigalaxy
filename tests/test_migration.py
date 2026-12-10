@@ -236,3 +236,104 @@ class TestMigration(TestCase):
         with patch.dict(os.environ, {"HOME": str(self.root), "XDG_CONFIG_HOME": str(self.root / "xdg-config"),
                                      "XDG_CACHE_HOME": str(self.root / "xdg-cache")}, clear=True):
             self.assertEqual(self.root / "xdg-config" / "minigalaxy", migration._legacy_config_root(None))
+
+    def _create_legacy_prefix(self, game: str = "My Game", recursive: bool = True) -> Path:
+        """Recreate the prefix 1.x put inside an install directory."""
+        prefix = self.installs / game / "prefix"
+        documents = prefix / "drive_c" / "users" / "jachermann" / "Documents"
+        documents.mkdir(parents=True)
+        (documents / "save.dat").write_bytes(b"save")
+        (prefix / "dosdevices").mkdir()
+        (prefix / "system.reg").write_bytes(b"WINE REGISTRY")
+        (prefix / "dosdevices" / "c:").symlink_to("../drive_c")
+        if recursive:
+            (prefix / "drive_c" / "game").symlink_to("../..")
+        return prefix
+
+    def test_recursive_legacy_prefix_link_is_removed(self):
+        self._create_legacy_data()
+        prefix = self._create_legacy_prefix()
+
+        report = migration.migrate(self.legacy, self.target)
+
+        self.assertFalse((prefix / "drive_c" / "game").is_symlink())
+        self.assertTrue((prefix / "dosdevices" / "c:").is_symlink())
+        self.assertEqual(b"WINE REGISTRY", (prefix / "system.reg").read_bytes())
+        self.assertEqual(b"save", (prefix / "drive_c/users/jachermann/Documents/save.dat").read_bytes())
+        self.assertEqual([], report.failed)
+        self.assertEqual(["legacy prefix link prefix/drive_c/game"], report.removed)
+
+    def test_recursive_legacy_prefix_link_is_removed_after_previous_migration(self):
+        self._create_legacy_data()
+        migration.migrate(self.legacy, self.target)
+        prefix = self._create_legacy_prefix()
+
+        report = migration.migrate(self.legacy, self.target)
+
+        self.assertFalse((prefix / "drive_c" / "game").is_symlink())
+        self.assertEqual(["legacy prefix link prefix/drive_c/game"], report.removed)
+
+    def test_legacy_prefix_without_recursive_link_is_left_alone(self):
+        self._create_legacy_data()
+        prefix = self._create_legacy_prefix(recursive=False)
+
+        report = migration.migrate(self.legacy, self.target)
+
+        self.assertEqual([], report.removed)
+        self.assertTrue((prefix / "dosdevices" / "c:").is_symlink())
+        self.assertTrue(any("none recursive" in item for item in report.skipped))
+
+    def test_legacy_prefix_links_outside_the_install_dir_are_kept(self):
+        self._create_legacy_data()
+        prefix = self._create_legacy_prefix()
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (prefix / "drive_c" / "shared").symlink_to(elsewhere)
+
+        migration.migrate(self.legacy, self.target)
+
+        self.assertTrue((prefix / "drive_c" / "shared").is_symlink())
+        self.assertFalse((prefix / "drive_c" / "game").is_symlink())
+
+    def test_legacy_prefix_drive_root_is_removed(self):
+        self._create_legacy_data()
+        prefix = self._create_legacy_prefix()
+        (prefix / "dosdevices" / "z:").symlink_to("/")
+
+        report = migration.migrate(self.legacy, self.target)
+
+        self.assertFalse((prefix / "dosdevices" / "z:").is_symlink())
+        self.assertEqual(["legacy prefix link prefix/dosdevices/z:",
+                          "legacy prefix link prefix/drive_c/game"], report.removed)
+
+    def test_legacy_prefix_link_to_a_parent_of_the_install_dir_is_removed(self):
+        self._create_legacy_data()
+        prefix = self._create_legacy_prefix()
+        (prefix / "drive_c" / "games").symlink_to(self.installs)
+
+        migration.migrate(self.legacy, self.target)
+
+        self.assertFalse((prefix / "drive_c" / "games").is_symlink())
+        self.assertTrue((prefix / "dosdevices" / "c:").is_symlink())
+
+    def test_prefix_directory_without_wine_layout_is_not_touched(self):
+        self._create_legacy_data()
+        content = self.installs / "My Game" / "prefix"
+        content.mkdir()
+        (content / "readme.txt").write_bytes(b"game data")
+        (content / "game").symlink_to("../..")
+
+        report = migration.migrate(self.legacy, self.target)
+
+        self.assertEqual([], report.removed)
+        self.assertTrue((content / "game").is_symlink())
+
+    def test_dry_run_reports_legacy_prefix_cleanup_without_removing(self):
+        self._create_legacy_data()
+        prefix = self._create_legacy_prefix()
+
+        report = migration.migrate(self.legacy, self.target, dry_run=True)
+
+        self.assertTrue((prefix / "drive_c" / "game").is_symlink())
+        self.assertEqual(["legacy prefix link prefix/drive_c/game"], report.removed)
+        self.assertIn("Removed:", report.render())

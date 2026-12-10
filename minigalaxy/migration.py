@@ -12,6 +12,7 @@ from minigalaxy.config import Config
 MARKER_NAME = "migration.json"
 TRANSIENT_KEYS = frozenset({"current_downloads", "paused_downloads", "schema_version"})
 ARTWORK_DIRS = ("thumbnails", "covers", "icons")
+LEGACY_PREFIX_NAME = "prefix"
 
 
 @dataclass
@@ -19,15 +20,17 @@ class MigrationReport:
     copied: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     dry_run: bool = False
 
     def render(self) -> str:
         heading = "Migration dry run" if self.dry_run else "Migration"
         lines = [heading, f"Copied: {len(self.copied)}", f"Skipped: {len(self.skipped)}",
-                 f"Failed: {len(self.failed)}"]
+                 f"Failed: {len(self.failed)}", f"Removed: {len(self.removed)}"]
         for title, items in (("Copied", self.copied), ("Skipped", self.skipped),
-                             ("Failed", self.failed), ("Warnings", self.warnings)):
+                             ("Failed", self.failed), ("Removed", self.removed),
+                             ("Warnings", self.warnings)):
             lines.extend(f"  {title}: {item}" for item in items)
         return "\n".join(lines)
 
@@ -275,6 +278,106 @@ def _repair_install_dir(target: _TargetPaths, legacy_config_root: Path,
     report.copied.append(f"install_dir repair: {install_root} -> {target.config_file}")
 
 
+def _configured_install_dir(target: _TargetPaths) -> Path | None:
+    value = _read_json(target.config_file, None).get("install_dir")
+    if not isinstance(value, str) or not value.strip():
+        return None
+    path = Path(value).expanduser()
+    return path if path.is_absolute() else Path.home() / path
+
+
+def _is_wine_prefix(path: Path) -> bool:
+    """Whether a directory is a Wine prefix rather than game content."""
+    if path.is_symlink() or not path.is_dir():
+        return False
+    return all((path / name).is_dir() for name in ("dosdevices", "drive_c"))
+
+
+def _leads_back_to(link: Path, install_dir: Path) -> bool:
+    """Whether following this link can land on the install directory again.
+
+    That is the case when it points at the install directory itself or at one of its
+    parents: a walker that follows it can descend back into the install directory and
+    reach the prefix a second time.
+    """
+    try:
+        target = link.resolve()
+    except OSError:
+        return False
+    return target == install_dir or target in install_dir.parents
+
+
+def _recursive_links(prefix: Path, install_dir: Path) -> list[Path]:
+    """Symlinks inside a 1.x prefix that lead back to the install directory.
+
+    Two kinds matter in practice: the ``C:\\game`` link 1.x pointed at the install
+    directory, and the ``z:`` drive root, which reaches it through ``/``. Links that
+    stay inside the prefix (``dosdevices/c:`` pointing at ``../drive_c``) are part of
+    a working prefix and are left alone.
+    """
+    root = install_dir.resolve()
+    links = []
+    for current, dirnames, filenames in os.walk(prefix, followlinks=False):
+        for name in (*dirnames, *filenames):
+            path = Path(current) / name
+            if path.is_symlink() and _leads_back_to(path, root):
+                links.append(path)
+    return sorted(links)
+
+
+def _legacy_prefix_links(install_root: Path) -> list[tuple[Path, Path]]:
+    """(install directory, link) for every 1.x prefix link that loops back to its game."""
+    pairs = []
+    for install_dir in sorted(path for path in install_root.iterdir() if path.is_dir()):
+        prefix = install_dir / LEGACY_PREFIX_NAME
+        if not _is_wine_prefix(prefix):
+            continue
+        pairs.extend((install_dir, link) for link in _recursive_links(prefix, install_dir))
+    return pairs
+
+
+def _remove_prefix_link(install_dir: Path, link: Path, report: MigrationReport,
+                        dry_run: bool) -> None:
+    label = f"legacy prefix link {link.relative_to(install_dir)}"
+    if dry_run:
+        report.removed.append(label)
+        return
+    try:
+        link.unlink()
+    except OSError as error:
+        report.failed.append(f"{label}: {error}")
+        report.warnings.append(f"Could not remove the recursive link {link}")
+        return
+    logging.info("Removed recursive legacy prefix link %s", link)
+    report.removed.append(label)
+
+
+def _clean_legacy_prefixes(install_root: Path | None, report: MigrationReport,
+                           dry_run: bool) -> None:
+    """Remove the links that make a 1.x prefix recurse into its install directory.
+
+    minigalaxy 1.x used <install_dir>/prefix as WINEPREFIX and linked C:\\game to the
+    install directory. The prefix lives inside that directory, so a walker that follows
+    that link, or the z: drive root, lands on the install directory again and never
+    terminates: Total Annihilation overran a heap buffer this way and exited with code
+    5. Only the offending links go. The prefix itself can hold saves and is kept.
+    """
+    if install_root is None or not install_root.is_dir():
+        report.skipped.append(f"legacy prefixes: no install directory {install_root}")
+        return
+    try:
+        links = _legacy_prefix_links(install_root)
+    except OSError as error:
+        report.failed.append(f"legacy prefixes: {error}")
+        report.warnings.append(f"Could not read the install directory {install_root}")
+        return
+    if not links:
+        report.skipped.append(f"legacy prefixes: none recursive under {install_root}")
+        return
+    for install_dir, link in links:
+        _remove_prefix_link(install_dir, link, report, dry_run)
+
+
 def _prepare_target(target: _TargetPaths) -> None:
     for directory in (target.config_file.parent, target.game_state_dir, target.cache_dir, target.state_dir):
         directory.mkdir(parents=True, exist_ok=True)
@@ -298,16 +401,23 @@ def _migrate_artwork(cache_root: Path, target: _TargetPaths, report: MigrationRe
 
 def migrate(legacy_root: Path | None = None, target_root: Path | None = None,
             dry_run: bool = False) -> MigrationReport:
-    """Copy 1.x data into the new XDG layout without touching legacy files."""
+    """Copy 1.x data into the new XDG layout and undo the damage 1.x left behind.
+
+    Legacy files are left alone, with one exception: the links that make a 1.x prefix
+    recurse into its own install directory are removed, because they break the games
+    that walk their install directory.
+    """
     report = MigrationReport(dry_run=dry_run)
     legacy_config_root = _legacy_config_root(legacy_root)
     target = _TargetPaths.from_root(target_root)
     cache_root = _legacy_cache_root(legacy_config_root, report)
     if target.marker.is_file():
         report.warnings.append(
-            f"Already migrated (marker {target.marker}); repairing missing artwork only."
+            f"Already migrated (marker {target.marker}); repairing missing artwork and "
+            "legacy prefix links only."
         )
         _repair_install_dir(target, legacy_config_root, report, dry_run)
+        _clean_legacy_prefixes(_configured_install_dir(target), report, dry_run)
         _migrate_artwork(cache_root, target, report, dry_run)
         return report
 
@@ -318,6 +428,7 @@ def migrate(legacy_root: Path | None = None, target_root: Path | None = None,
         _prepare_target(target)
     _migrate_config(legacy_config, target, install_root, report, dry_run)
     _migrate_game_state(legacy_config_root / "games", target, install_root, legacy_config, report, dry_run)
+    _clean_legacy_prefixes(install_root, report, dry_run)
     _copy_file(cache_root / "categories.json", target.categories_file, "categories", report, dry_run)
     _migrate_artwork(cache_root, target, report, dry_run)
     download_source = next((cache_root / name for name in ("download", "downloads")
@@ -327,6 +438,6 @@ def migrate(legacy_root: Path | None = None, target_root: Path | None = None,
     if not dry_run:
         _write_marker(target, legacy_config_root, cache_root)
         report.copied.append(f"migration marker: {target.marker}")
-    logging.info("Migration finished: %d copied, %d skipped, %d failed",
-                 len(report.copied), len(report.skipped), len(report.failed))
+    logging.info("Migration finished: %d copied, %d skipped, %d failed, %d removed",
+                 len(report.copied), len(report.skipped), len(report.failed), len(report.removed))
     return report

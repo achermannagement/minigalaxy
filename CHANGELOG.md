@@ -3,6 +3,7 @@
 - Replace the GTK3 interface with a GTK4/libadwaita frontend using WebKitGTK 6 for login
 - Add a Textual terminal frontend for the main library flows
 - Introduce a headless core with an XDG-aware paths module and automatic migration from 1.x
+- Remove the recursive links 1.x left inside install directories, which made games that scan their own files crash
 - Run Windows games through UMU, with all games treated as Windows games
 - Set per-game compatibility runtimes and launch environment variables from the game options
 - Add a local scripts/check.sh for lint and unit tests
